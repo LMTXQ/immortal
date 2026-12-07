@@ -1,12 +1,12 @@
 /**
- * 模块「pc」的配置卡片
+ * 模块「cloudPC」的配置卡片
  * ================================================================
  * config-builder.html 扫描到这个文件后，把它渲染成移动云电脑的配置表单。
  * 多账号（token + 用户ID + 备注 + 账号级开关机名单）用声明字段表达不了，按 README 的
  * 「给模块写一张配置卡片」用 custom 自己渲染：render() 建表单、read() 校验并取值、
  * fill() 导入旧配置。写法参照同仓库 phone 卡片。
  *
- * 生成的配置段（写入 IMMORTAL_CONFIG 的 "pc" 字段）：
+ * 生成的配置段（写入 IMMORTAL_CONFIG 的 "cloudPC" 字段）：
  *   {
  *     "accounts":    [{ "token": "...", "userId": "21080001", "remark": "主号",
  *                      "devices": [32980001], "skipDevices": [32980002] }, ...], // 必填，token
@@ -25,7 +25,7 @@
  * 只用浏览器原生 DOM API，不依赖生成器内部助手。
  */
 ImmortalCard.define({
-  name: 'pc',
+  name: 'cloudPC',
   title: '移动云电脑',
   desc: '开机（CAG 五步 CSAP 真开机）+ 会话保持（30s 心跳 + 设备上报，防回收核心）双功能。' +
     '至少添加一个账号：抓包请求头 X-SOHO-SohoToken，或 PC 端 %APPDATA%\\CMCC-JTYDN\\config.json 的 sohoToken。' +

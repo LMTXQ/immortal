@@ -2,7 +2,7 @@
 
 > 本文档固化框架的全部隐性契约，用于指导后续编写 `modules/<名>/index.js` 与 `modules/<名>/config-card.js`。
 > 权威来源是代码本身：`immortal.js`（运行时）与 `builder/config-builder.html`（卡片校验/渲染）。文档与代码冲突时，以代码为准。
-> 仓库现有范例：最小模块 `modules/example/`；复杂卡片 `modules/phone/config-card.js`、`modules/pc/config-card.js`。
+> 仓库现有范例：最小模块 `modules/example/`；复杂卡片 `modules/phone/config-card.js`、`modules/cloudPC/config-card.js`。
 
 ---
 
@@ -73,7 +73,7 @@ module.exports = {
 function parseConfig(ctx) {
   const raw = ctx.raw;
   if (!raw) return null;                       // ① 未配置 IMMORTAL_CONFIG
-  const sec = raw.pc && typeof raw.pc === 'object' ? raw.pc : raw;  // ② 同名段优先（老用户顶层写法兼容可选）
+  const sec = raw.cloudPC && typeof raw.cloudPC === 'object' ? raw.cloudPC : raw;  // ② 同名段优先（老用户顶层写法兼容可选）
   // ...逐字段 Number()||默认值 / Array.isArray 校验
 }
 ```
@@ -157,7 +157,7 @@ ImmortalCard.define({
 | `read()` | 校验并取值 | **必须**返回 `{ ok: true, value }` 或 `{ ok: false, error }`；返回其他形状会被拒。校验失败给出带序号的中文原因 |
 | `fill(section)` | 旧配置回填 | 先清空动态行再按 `sec.accounts` 等重建；布尔/数字缺省按模块默认值回填（如 `sec.open !== false`）；**不许抛异常** |
 
-成熟的结构范式（见 `phone` / `pc` 卡片）：
+成熟的结构范式（见 `phone` / `cloudPC` 卡片）：
 
 - 用闭包对象 `refs` 在三钩子间共享控件引用；render 前被调用时按 null 兜底。
 - 表单结构复用生成器样式：`label.field` > `span.k`（标题）+ 控件 + `span.hint`（帮助），网格容器用 `div.grid`。

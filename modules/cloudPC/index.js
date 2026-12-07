@@ -23,7 +23,7 @@
  *   （cagIp:8899）本身就是一个完整的 HTTPS 开机通道，五步 CSAP 协议复刻
  *   官方客户端【连接】动作，无需任何 SDK。
  *
- * 配置（IMMORTAL_CONFIG JSON；兼容顶层写法，也可全部挪进 "pc": { ... } 显式段）：
+ * 配置（IMMORTAL_CONFIG JSON；兼容顶层写法，也可全部挪进 "cloudPC": { ... } 显式段）：
  *   "accounts": [
  *     {"userId": "21080001", "token": "xxx", "remark": "主号",
  *      "devices": [32980001],        // 开机名单：只开机这几台（可省=全部）
@@ -1106,11 +1106,11 @@ async function cagBootVm(firmAuth, opts = {}) {
  * Part C 模块流程（契约：enabled / run(ctx)）
  * ==========================================================================*/
 
-// ==================== 配置解析（accounts/pc 段 + CAG 新增项） ====================
+// ==================== 配置解析（accounts/cloudPC 段 + CAG 新增项） ====================
 function parseConfig(ctx) {
   const raw = ctx.raw;
   if (!raw) return null;
-  const sec = raw.pc && typeof raw.pc === 'object' ? raw.pc : raw;
+  const sec = raw.cloudPC && typeof raw.cloudPC === 'object' ? raw.cloudPC : raw;
   const accounts = (Array.isArray(sec.accounts) ? sec.accounts : sec.accounts ? [sec.accounts] : [])
     .filter((a) => a && a.token)
     .map((a) => ({
@@ -1298,10 +1298,10 @@ module.exports = {
   enabled(ctx) {
     const cfg = parseConfig(ctx);
     if (!cfg) {
-      ctx.log('未配置账号（IMMORTAL_CONFIG.accounts / pc.accounts 为空），跳过');
+      ctx.log('未配置账号（IMMORTAL_CONFIG.accounts / cloudPC.accounts 为空），跳过');
       return false;
     }
-    const sec = ctx.raw.pc && typeof ctx.raw.pc === 'object' ? ctx.raw.pc : ctx.raw;
+    const sec = ctx.raw.cloudPC && typeof ctx.raw.cloudPC === 'object' ? ctx.raw.cloudPC : ctx.raw;
     if (sec.enable === false || sec.enablePC === false) {
       ctx.log('配置中已禁用（enable/enablePC=false），跳过');
       return false;
@@ -1311,7 +1311,7 @@ module.exports = {
   async run(ctx) {
     const cfg = parseConfig(ctx);
     if (!cfg) {
-      ctx.log('未配置账号（IMMORTAL_CONFIG.accounts / pc.accounts 为空），无法运行');
+      ctx.log('未配置账号（IMMORTAL_CONFIG.accounts / cloudPC.accounts 为空），无法运行');
       return false;
     }
     ctx.log(`${cfg.accounts.length} 个账号, CAG开机=${cfg.open}, 心跳保持=${cfg.pcHoldMinutes > 0 ? cfg.pcHoldMinutes + 'min' : '单次'}, 过滤=${cfg.onlyDevices.length ? cfg.onlyDevices.join(',') : '全部'}, CAG等待上限=${cfg.bootWait}s`);
