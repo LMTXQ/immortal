@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>immortal 配置生成器</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Ctext x='16' y='22' font-size='17' fill='white' text-anchor='middle'%3E%E2%88%9E%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg0:#05070d;
+    --card:rgba(15,21,38,.72); --panel:rgba(13,19,35,.9);
+    --line:rgba(148,163,184,.14); --line2:rgba(148,163,184,.3);
+    --text:#e7ecf6; --muted:#8d98b0;
+    --acc:#6366f1; --acc2:#22d3ee;
+    --acc-soft:rgba(99,102,241,.16); --acc-line:rgba(129,140,248,.45);
+    --ok:#4ade80; --ok-soft:rgba(74,222,128,.09); --ok-line:rgba(74,222,128,.32);
+    --bad:#fb7185; --bad-soft:rgba(251,113,133,.09); --bad-line:rgba(251,113,133,.32);
+    --warn:#fbbf24; --warn-soft:rgba(251,191,36,.09); --warn-line:rgba(251,191,36,.32);
+    --field:rgba(6,10,20,.6);
+    --grad:linear-gradient(120deg,#6366f1,#8b5cf6 55%,#22d3ee);
+    --shadow:0 24px 60px -32px rgba(0,0,0,.9);
+    color-scheme:dark;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100vh; color: var(--text); background: var(--bg0);
+    font: 14.5px/1.7 "Segoe UI", system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body::before { content:''; position:fixed; inset:0; z-index:-1; pointer-events:none;
+    background:
+      radial-gradient(640px 420px at 8% -6%, rgba(99,102,241,.25), transparent 62%),
+      radial-gradient(760px 520px at 104% 12%, rgba(34,211,238,.16), transparent 62%),
+      radial-gradient(900px 640px at 50% 112%, rgba(139,92,246,.12), transparent 64%); }
+  ::selection { background: rgba(99,102,241,.45); }
+  ::-webkit-scrollbar { width:10px; height:10px; }
+  ::-webkit-scrollbar-thumb { background:rgba(148,163,184,.28); border-radius:8px; border:2px solid transparent; background-clip:content-box; }
+  ::-webkit-scrollbar-track { background:transparent; }
+  @keyframes fade { from { opacity:0; transform:translateY(8px); } }
+  @keyframes rise { from { opacity:0; transform:translateY(14px) scale(.985); } }
+  @keyframes pop { from { opacity:0; transform:translateY(-3px); } }
+  h1 { margin:0; font-size:25px; font-weight:700; letter-spacing:.01em; display:flex; align-items:center; }
+  .brand { background:linear-gradient(120deg,#a5b4fc,#67e8f9); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  h2 { margin:0; font-size:16.5px; font-weight:600; display:flex; align-items:center; }
+  .stepNum { flex:none; width:27px; height:27px; margin-right:11px; border-radius:8px; display:inline-flex; align-items:center; justify-content:center;
+    font-size:13px; font-weight:700; color:#fff; background:var(--grad); box-shadow:0 6px 16px -8px rgba(99,102,241,.85); }
+  .opt { margin-left:9px; font-size:11px; font-weight:400; color:var(--muted); border:1px solid var(--line2); border-radius:999px; padding:1px 9px; }
+  .chip { flex:none; margin-right:10px; font-size:11px; font-weight:600; letter-spacing:.05em; color:#c7d2fe;
+    background:var(--acc-soft); border:1px solid var(--acc-line); border-radius:7px; padding:2px 9px; }
+  .logo { flex:none; width:38px; height:38px; margin-right:13px; border-radius:11px; display:inline-flex; align-items:center; justify-content:center;
+    font-size:21px; color:#fff; background:var(--grad); box-shadow:0 10px 26px -10px rgba(99,102,241,.9); }
+  main { max-width:1000px; margin:0 auto; padding:10px 20px 64px; animation:fade .35s ease-out; }
+  header { padding:30px 0 8px; }
+  header .desc { margin:6px 0 0; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:16px; padding:22px 24px; margin:16px 0;
+    backdrop-filter:blur(18px) saturate(1.25); -webkit-backdrop-filter:blur(18px) saturate(1.25); box-shadow:var(--shadow); }
+  .desc { margin:0 0 10px; color:var(--muted); font-size:13px; }
+  .desc.bad { color:var(--bad); }
+  ul.desc { padding-left:18px; }
+  code { font-family:Consolas,Menlo,monospace; font-size:.9em; background:rgba(148,163,184,.1); padding:2px 6px; border-radius:6px; color:#b9c4da; }
+  textarea { width:100%; padding:11px 13px; border:1px solid var(--line2); border-radius:11px; background:var(--field); color:var(--text);
+    font:13px/1.55 Consolas,Menlo,monospace; resize:vertical; transition:border-color .15s, box-shadow .15s; }
+  input[type=text], select { padding:9px 12px; border:1px solid var(--line2); border-radius:11px; background:var(--field); color:var(--text);
+    font:inherit; transition:border-color .15s, box-shadow .15s; }
+  input[type=text] { width:100%; }
+  select { appearance:none; -webkit-appearance:none; padding-right:32px; cursor:pointer;
+    background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238d98b0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat:no-repeat; background-position:right 12px center; }
+  input[type=text]:focus, select:focus, textarea:focus { outline:none; border-color:#818cf8; box-shadow:0 0 0 3px rgba(99,102,241,.22); }
+  input[type=checkbox] { width:16px; height:16px; accent-color:var(--acc); cursor:pointer; vertical-align:-3px; }
+  ::placeholder { color:var(--muted); opacity:.65; }
+  button { padding:8px 16px; border:1px solid var(--line2); border-radius:10px; background:rgba(148,163,184,.07); color:var(--text);
+    font:inherit; font-weight:500; cursor:pointer;
+    transition:background .15s, border-color .15s, color .15s, transform .08s, filter .15s; }
+  button:hover:not(:disabled) { border-color:var(--acc-line); color:#c7d2fe; background:var(--acc-soft); }
+  button:active:not(:disabled) { transform:translateY(1px); }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline:2px solid var(--acc); outline-offset:2px; }
+  button.primary { background:var(--grad); border-color:transparent; color:#fff; box-shadow:0 10px 26px -12px rgba(99,102,241,.9); }
+  button.primary:hover:not(:disabled) { color:#fff; filter:brightness(1.12); background:var(--grad); border-color:transparent; }
+  button.danger:hover:not(:disabled) { border-color:var(--bad-line); color:var(--bad); background:var(--bad-soft); }
+  button.mini { padding:5px 13px; font-size:12.5px; border-radius:8px; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:12px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:16px; }
+  .field { display:flex; flex-direction:column; gap:5px; }
+  .field .k { font-weight:600; }
+  .field .k code { font-weight:400; margin-left:5px; }
+  #globalFields { gap:12px; }
+  #globalFields .field { gap:8px; padding:12px 15px 14px; background:rgba(148,163,184,.045);
+    border:1px solid var(--line); border-radius:12px; transition:border-color .15s; }
+  #globalFields .field:hover { border-color:var(--line2); }
+  #globalFields .field input, #globalFields .field select { background:rgba(3,6,13,.5); }
+  .hint { color:var(--muted); font-size:12px; }
+  label.hint { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+  table { width:100%; border-collapse:collapse; }
+  th { padding:8px; border-bottom:1px solid var(--line2); text-align:left; font-size:11.5px; font-weight:600;
+    letter-spacing:.09em; color:var(--muted); text-transform:uppercase; }
+  td { padding:11px 8px; border-bottom:1px solid var(--line); text-align:left; font-size:14px; vertical-align:middle; }
+  tbody tr { transition:background .12s; }
+  tbody tr:hover { background:rgba(148,163,184,.05); }
+  tbody tr:last-child td { border-bottom:none; }
+  .codeWrap { margin-top:16px; border:1px solid var(--line2); border-radius:14px; overflow:hidden; background:rgba(3,6,13,.75); }
+  .codeBar { display:flex; flex-wrap:wrap; align-items:center; gap:10px; padding:9px 12px; border-bottom:1px solid var(--line);
+    background:rgba(148,163,184,.05); }
+  .codeTitle { font-size:12.5px; font-weight:600; letter-spacing:.04em; color:#c7d2fe; display:inline-flex; align-items:center; gap:8px; }
+  .codeTitle::before { content:''; width:8px; height:8px; border-radius:3px; background:var(--grad); }
+  .codeMeta { font-size:12px; color:var(--muted); font-family:Consolas,Menlo,monospace; }
+  #copyResult { font-size:12.5px; font-weight:500; }
+  #copyResult.ok { color:var(--ok); }
+  #copyResult.bad { color:var(--bad); }
+  .codeBar .btns { margin-left:auto; display:inline-flex; gap:8px; }
+  pre { margin:0; padding:16px 18px; background:transparent; color:#cbd5e1;
+    font:12.5px/1.62 Consolas,Menlo,monospace; white-space:pre-wrap; word-break:break-all; max-height:460px; overflow:auto; }
+  .jKey { color:#7dd3fc; } .jStr { color:#c4b5fd; } .jNum { color:#fbbf24; } .jBool { color:#f472b6; }
+  .result, .summary, .status, #outErrors, #welcomeMsg { font-size:13px; }
+  .result { margin-top:12px; padding:10px 14px; border-radius:10px; animation:pop .2s ease-out; }
+  .result.ok { color:var(--ok); background:var(--ok-soft); border:1px solid var(--ok-line); }
+  .result.bad { color:var(--bad); background:var(--bad-soft); border:1px solid var(--bad-line); }
+  .status { margin-top:12px; padding:9px 13px; border-radius:10px; animation:pop .2s ease-out; }
+  .status.ok { color:var(--ok); background:var(--ok-soft); border:1px solid var(--ok-line); }
+  .status.bad { color:var(--bad); background:var(--bad-soft); border:1px solid var(--bad-line); }
+  .result:empty, .status:empty, #outErrors:empty, #copyResult:empty, #welcomeMsg:empty { display:none; }
+  #welcomeMsg { margin-top:14px; padding:10px 14px; border-radius:10px; }
+  #welcomeMsg.bad { background:var(--bad-soft); border:1px solid var(--bad-line); }
+  #outErrors { margin:14px 0 0; padding:0; list-style:none; }
+  #outErrors li { margin:6px 0; padding:8px 12px; border-radius:10px; animation:pop .2s ease-out; }
+  #outErrors li.bad { color:var(--bad); background:var(--bad-soft); border:1px solid var(--bad-line); }
+  #outErrors li.warn { color:var(--warn); background:var(--warn-soft); border:1px solid var(--warn-line); }
+  .summary { margin-top:10px; color:var(--muted); }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  .cardHead { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+  .badge { display:inline-flex; align-items:center; gap:6px; font-size:12px; padding:3px 11px; border-radius:999px;
+    border:1px solid var(--line2); color:var(--muted); background:rgba(148,163,184,.07); white-space:nowrap; }
+  .badge::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor; opacity:.8; }
+  .badge.ok { color:var(--ok); border-color:var(--ok-line); background:var(--ok-soft); }
+  .badge.bad { color:var(--bad); border-color:var(--bad-line); background:var(--bad-soft); }
+  .badge.warn { color:var(--warn); border-color:var(--warn-line); background:var(--warn-soft); }
+  .modeBadge { display:inline-flex; align-items:center; gap:7px; font-size:12px; padding:3px 12px; border-radius:999px;
+    color:#67e8f9; background:rgba(34,211,238,.08); border:1px solid rgba(34,211,238,.35); }
+  .modeBadge::before { content:''; width:7px; height:7px; border-radius:50%; background:#22d3ee; box-shadow:0 0 8px #22d3ee; }
+  .empty { color:var(--muted); font-size:14px; padding:20px; margin-top:4px; border:1px dashed var(--line2); border-radius:12px; text-align:center; }
+  .bar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:14px; font-size:13px; color:var(--muted); }
+  #scanSummary { margin-right:auto; }
+  details { margin-top:14px; }
+  summary { cursor:pointer; font-size:14px; user-select:none; color:var(--muted); transition:color .15s; }
+  summary:hover { color:#c7d2fe; }
+  details .desc { margin-top:8px; }
+  .others { list-style:none; margin:8px 0 0; padding:0; }
+  .others li { display:flex; gap:12px; align-items:flex-start; padding:10px 0; border-bottom:1px solid var(--line); }
+  .others li:last-child { border-bottom:none; }
+  .others li pre { margin:0; flex:1; max-height:160px; background:rgba(6,10,20,.6); border:1px solid var(--line); color:var(--text); }
+  .others .k { min-width:140px; max-width:40%; word-break:break-all; padding-top:10px; }
+  .others button:hover:not(:disabled) { border-color:var(--bad-line); color:var(--bad); background:var(--bad-soft); }
+  .overlay { position:fixed; inset:0; background:rgba(3,6,14,.72); backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px);
+    display:flex; align-items:center; justify-content:center; padding:16px; z-index:10; }
+  .panel { position:relative; overflow:hidden; background:var(--panel); border:1px solid var(--line2); border-radius:18px;
+    max-width:620px; width:100%; padding:32px 34px 30px; box-shadow:0 40px 90px -30px rgba(0,0,0,.9);
+    backdrop-filter:blur(24px); -webkit-backdrop-filter:blur(24px); animation:rise .3s ease-out; }
+  .panel::before { content:''; position:absolute; top:0; left:0; right:0; height:3px; background:var(--grad); }
+  .panel h1 { margin-bottom:14px; }
+  .panel .logo { width:46px; height:46px; font-size:25px; border-radius:13px; }
+  .panel p { margin:0 0 10px; font-size:14px; }
+  .panel .row { margin-top:18px; }
+</style>
+</head>
+<body>
+
+<div id="welcome" class="overlay" hidden>
+  <div class="panel">
+    <h1><span class="logo">∞</span><span class="brand">immortal</span>&nbsp;配置生成器</h1>
+    <p>把「全局配置 + 各模块配置」拼成环境变量 <code>IMMORTAL_CONFIG</code> 的值。本页不联网、不保存任何内容，关闭页面即清空。</p>
+    <div class="row">
+      <button id="btnScan" class="primary fileOnly">选择 immortal 根目录</button>
+      <button id="btnBack" hidden>返回，不重新扫描</button>
+    </div>
+    <p class="hint fileOnly">双击 immortal 根目录里的「启动配置生成器.vbs」，可以免手动选目录。</p>
+    <div id="welcomeMsg" class="bad"></div>
+    <input type="file" id="dirInput" webkitdirectory multiple hidden>
+  </div>
+</div>
+
+<main id="app" hidden>
+  <header>
+    <h1><span class="logo">∞</span><span class="brand">immortal</span>&nbsp;配置生成器</h1>
+    <p class="desc">生成结果里可能含登录凭证，注意不要外发。</p>
+    <div class="bar">
+      <span id="modeBadge" class="modeBadge" hidden>已自动扫描</span>
+      <span id="scanSummary"></span>
+      <button id="btnRescan">重新扫描</button>
+    </div>
+  </header>
+
+  <section class="card">
+    <h2><span class="stepNum">1</span>导入旧配置 <span class="opt">可选</span></h2>
+    <p class="desc">粘贴现有的 <code>IMMORTAL_CONFIG</code>，按最外层的字段名分流到各张卡片：</p>
+    <ul class="desc">
+      <li>全局字段进「全局配置」。</li>
+      <li>名字和某个模块相同的，交给该模块的卡片去填。</li>
+      <li>其余字段进下方的「原样保留区」，生成时原样写回，不丢弃、不改写。</li>
+    </ul>
+    <textarea id="importText" rows="8" spellcheck="false" placeholder='粘贴旧配置，例如 {"randomDelay":0,"example":{"urls":["https://example.com"]}}'></textarea>
+    <div class="row">
+      <button id="btnImport" class="primary">解析并应用</button>
+      <label class="hint"><input type="checkbox" id="importOverwrite" checked> 覆盖已经填过内容的同名模块卡片</label>
+      <button id="btnImportClear">清空输入框</button>
+    </div>
+    <div id="importResult" class="result"></div>
+    <details id="othersWrap" hidden>
+      <summary>原样保留区（没有对应模块卡片的顶层字段）</summary>
+      <p class="desc">这些字段不属于全局配置，也没有对应的模块卡片。生成时会原样写回；不需要的可以删除。</p>
+      <ul id="othersList" class="others"></ul>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2><span class="stepNum">2</span>全局配置</h2>
+    <p class="desc">框架运行时读取的全局配置，对所有模块生效。字段留空表示使用默认值，且不会写入生成结果。</p>
+    <div class="grid" id="globalFields"></div>
+  </section>
+
+  <section class="card">
+    <h2><span class="stepNum">3</span>模块启停</h2>
+    <p class="desc">开关写入该模块配置里的 <code>enable</code> 字段：停用写入 <code>"enable": false</code>，启用则删除该字段（缺省即启用）。模块需要在 <code>enabled(ctx)</code> 里读取它。</p>
+    <table>
+      <thead><tr><th>模块</th><th>卡片</th><th>状态</th><th>启用</th></tr></thead>
+      <tbody id="moduleBody"></tbody>
+    </table>
+    <div id="moduleEmpty" class="empty">没有发现模块。请确认选中的是 immortal 根目录，并且它的 <code>modules/</code> 下有包含 <code>index.js</code> 的子文件夹。</div>
+  </section>
+
+  <div id="moduleCards"></div>
+
+  <section class="card">
+    <h2><span class="stepNum">4</span>生成新配置</h2>
+    <p class="desc">全局字段在前，原样保留的字段居中，各模块配置在后。模块卡片全部留空且启用时，这个模块的字段不写入。有错误时不能复制：修好出错的卡片即可，其它卡片不受影响。</p>
+    <ul id="outErrors"></ul>
+    <div id="outSummary" class="summary"></div>
+    <div class="codeWrap">
+      <div class="codeBar">
+        <span class="codeTitle">生成结果</span>
+        <span id="outMeta" class="codeMeta"></span>
+        <span id="copyResult"></span>
+        <span class="btns">
+          <button id="btnCopyCompact" class="mini">单行</button>
+          <button id="btnCopyPretty" class="mini primary">复制</button>
+        </span>
+      </div>
+      <pre id="outText"></pre>
+    </div>
+    <p class="hint" style="margin-top:10px">在青龙面板新建环境变量 <code>IMMORTAL_CONFIG</code>，把结果粘贴为值。</p>
+  </section>
+</main>
+
+<script src="manifest-data.js"></script>
+<script>
+/* ===== 纯逻辑开始 ===== */
+// 框架自己读取的全局字段。留空 = 不写入 = 使用默认值
+const GLOBAL_FIELDS = [
+  { key: 'randomDelay', label: '随机启动延迟', type: 'number', placeholder: '300', desc: '任务启动前随机延迟 0~N 秒，降低请求时间的规律性。设为 0 表示关闭。' },
+  { key: 'logFile', label: '汇总日志路径', type: 'text', placeholder: '默认：脚本同目录下的 immortal.log', desc: '汇总日志文件的保存路径，支持相对路径与绝对路径。' },
+  { key: 'logDays', label: '日志保留天数', type: 'number', placeholder: '3', desc: '汇总日志的保留天数，超过该期限的日志按天自动清理。设为 0 表示不自动清理。' },
+  { key: 'logMode', label: '日志模式', type: 'enum', placeholder: 'simple', options: ['simple', 'full'], desc: 'simple：仅输出精简日志；full：在精简日志基础上输出各模块的调试明细。' },
+];
+const GLOBAL_KEYS = GLOBAL_FIELDS.map((f) => f.key);
+// 模块卡片可以声明的字段类型
+const FIELD_TYPES = ['text', 'number', 'select', 'lines', 'json'];
+
+function isPlainObject(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+// 宽松解析一段文本：容忍 "export IMMORTAL_CONFIG='…'"、外层引号、前后多余的字符
+function parseConfigText(input) {
+  let s = String(input || '').trim();
+  if (!s) return { ok: false, error: '内容为空' };
+  s = s.replace(/^export\s+/i, '');
+  const prefix = s.match(/^[A-Za-z_][A-Za-z0-9_]*\s*=\s*/);
+  if (prefix && !s.startsWith('{')) s = s.slice(prefix[0].length).trim();
+  const a0 = s[0];
+  const a1 = s[s.length - 1];
+  if (s.length >= 2 && ((a0 === '"' && a1 === '"') || (a0 === "'" && a1 === "'"))) s = s.slice(1, -1);
+  const attempts = [s];
+  const i = s.indexOf('{');
+  const j = s.lastIndexOf('}');
+  if (i >= 0 && j > i) attempts.push(s.slice(i, j + 1));
+  if (s.includes('\\"')) attempts.push(s.slice(i >= 0 ? i : 0, j > i ? j + 1 : s.length).replace(/\\"/g, '"'));
+  for (const t of attempts) {
+    try {
+      return { ok: true, value: JSON.parse(t) };
+    } catch (_) {}
+  }
+  return { ok: false, error: '不是合法的 JSON' };
+}
+
+// 按最外层字段名把一份配置分成三路：
+//   全局字段 / 有对应模块卡片的字段（值必须是对象）/ 其余字段（原样保留）
+function splitConfig(obj, isModule) {
+  const globals = {};
+  const modules = [];
+  const others = {};
+  for (const key of Object.keys(obj)) {
+    const v = obj[key];
+    if (GLOBAL_KEYS.includes(key)) globals[key] = v;
+    else if (typeof isModule === 'function' && isModule(key) && isPlainObject(v)) modules.push({ name: key, value: v });
+    else others[key] = v;
+  }
+  return { globals, modules, others };
+}
+
+// 从模块配置段里取出启停开关，返回开关状态和去掉 enable 之后的配置
+function takeEnable(section) {
+  const rest = Object.assign({}, section);
+  const enabled = rest.enable === false ? 'off' : 'on';
+  delete rest.enable;
+  return { enabled, rest };
+}
+
+// 把启停写进模块配置：停用 = enable:false；启用 = 不带 enable。返回新对象
+function withEnable(value, on) {
+  const out = Object.assign({}, value);
+  if (on) delete out.enable;
+  else out.enable = false;
+  return out;
+}
+
+// select 字段的 options 统一成 [{ value, label }]
+function normalizeOptions(options) {
+  if (!Array.isArray(options)) return [];
+  return options
+    .map((o) =>
+      isPlainObject(o)
+        ? { value: String(o.value), label: String(o.label !== undefined ? o.label : o.value) }
+        : { value: String(o), label: String(o) }
+    )
+    .filter((o) => o.value !== '');
+}
+
+// 检查一张卡片的定义是否合法。返回错误说明或 null
+function validateCardDefinition(def) {
+  if (!isPlainObject(def)) return '卡片定义必须是一个对象';
+  const name = def.name;
+  if (typeof name !== 'string' || !name.trim() || name !== name.trim()) return 'name 必须是首尾不带空格的非空字符串';
+  if (GLOBAL_KEYS.includes(name)) return 'name「' + name + '」是全局配置的字段名，不能用作模块名';
+  if (def.title !== undefined && typeof def.title !== 'string') return 'title 必须是字符串';
+  if (def.desc !== undefined && typeof def.desc !== 'string') return 'desc 必须是字符串';
+  const hasFields = def.fields !== undefined;
+  const hasCustom = def.custom !== undefined;
+  if (hasFields && hasCustom) return 'fields 和 custom 只能二选一';
+  if (!hasFields && !hasCustom) return '必须提供 fields（声明字段）或 custom（自己渲染）';
+  if (hasFields) {
+    if (!Array.isArray(def.fields) || !def.fields.length) return 'fields 必须是非空数组';
+    const seen = new Set();
+    for (const f of def.fields) {
+      if (!isPlainObject(f)) return 'fields 里的每一项都必须是对象';
+      if (typeof f.key !== 'string' || !f.key.trim()) return '字段缺少 key';
+      if (f.key === 'enable') return 'enable 由「模块启停」卡片管理，字段里不能再声明它';
+      if (seen.has(f.key)) return '字段 key 重复：' + f.key;
+      seen.add(f.key);
+      if (!FIELD_TYPES.includes(f.type)) return '字段 ' + f.key + ' 的 type 必须是 ' + FIELD_TYPES.join(' / ') + ' 之一';
+      if (f.type === 'select' && !normalizeOptions(f.options).length) return 'select 字段 ' + f.key + ' 必须提供非空的 options';
+    }
+  }
+  if (hasCustom) {
+    if (!isPlainObject(def.custom)) return 'custom 必须是对象';
+    for (const k of ['render', 'read', 'fill']) {
+      if (typeof def.custom[k] !== 'function') return 'custom.' + k + ' 必须是函数';
+    }
+  }
+  return null;
+}
+
+// 拼出最终配置。cards: [{ name, enabled: 'on'|'off', result: { ok, value | error } }]
+// 某张卡片出错时只记一条错误，不改动其它卡片的输出
+function buildOutput({ globals, others, cards }) {
+  const errors = [];
+  const warnings = [];
+  const out = {};
+  for (const f of GLOBAL_FIELDS) {
+    const raw = String((globals || {})[f.key] || '').trim();
+    if (raw === '') continue;
+    if (f.type === 'number') {
+      if (!/^-?\d+(\.\d+)?$/.test(raw)) {
+        errors.push('全局字段 ' + f.key + ' 不是数字：' + raw);
+        continue;
+      }
+      out[f.key] = Number(raw);
+    } else {
+      out[f.key] = raw;
+    }
+  }
+  const list = cards || [];
+  for (const key of Object.keys(others || {})) {
+    const card = list.find((c) => c.name === key);
+    if (card) {
+      // 卡片里有内容才是真冲突；卡片为空（如导入时填充失败）或有错时改用原样保留的值，避免丢失
+      const v = card.result && card.result.ok ? card.result.value : null;
+      if (v && Object.keys(v).length) {
+        errors.push('「' + key + '」在原样保留区里有旧值，同时模块卡片里也有内容。请在导入卡片里删除原样保留的「' + key + '」');
+        continue;
+      }
+      warnings.push('模块「' + key + '」的卡片为空或有误，已改用原样保留区的值');
+    }
+    out[key] = others[key];
+  }
+  let enabled = 0;
+  let disabled = 0;
+  let empty = 0;
+  for (const c of list) {
+    if (!c.result || !c.result.ok) {
+      errors.push('模块「' + c.name + '」的配置有误：' + (c.result && c.result.error));
+      continue;
+    }
+    if (!isPlainObject(c.result.value)) {
+      errors.push('模块「' + c.name + '」的配置必须是 JSON 对象');
+      continue;
+    }
+    const section = withEnable(c.result.value, c.enabled !== 'off');
+    if (!Object.keys(section).length) {
+      empty++;
+      continue;
+    }
+    out[c.name] = section;
+    if (c.enabled === 'off') disabled++;
+    else enabled++;
+  }
+  return {
+    errors,
+    warnings,
+    enabled,
+    disabled,
+    empty,
+    text: JSON.stringify(out, null, 2),
+    compact: JSON.stringify(out),
+  };
+}
+/* ===== 纯逻辑结束 ===== */
+
+// ==================== 页面 ====================
+// state.globals：全局字段的输入原文（'' = 留空）
+// state.others：原样保留的顶层字段（解析后的值）
+// state.cards：扫描到的模块卡片，每张卡片只管自己的那一段配置
+const state = { globals: {}, others: {}, cards: [] };
+let lastOut = { text: '', compact: '' };
+// 启动脚本在打开页面前扫描 modules/，把清单写进 manifest-data.js（上方 <script src> 已自动加载）
+// 页面以 file:// 本地打开，选目录固定用 <input webkitdirectory>：它在本地页面里可用，而且所有主流浏览器都支持。
+let useInputPicker = true;
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+// JSON 语法高亮：先按 token 切原始文本，再逐段转义包 span，保证安全
+function highlightJson(src) {
+  const re = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(String(src)))) {
+    out += esc(src.slice(last, m.index));
+    if (m[1] !== undefined) {
+      out += '<span class="' + (m[2] ? 'jKey' : 'jStr') + '">' + esc(m[1]) + '</span>' + (m[2] ? esc(m[2]) : '');
+    } else if (m[3] !== undefined) {
+      out += '<span class="jBool">' + m[3] + '</span>';
+    } else {
+      out += '<span class="jNum">' + m[0] + '</span>';
+    }
+    last = m.index + m[0].length;
+  }
+  out += esc(src.slice(last));
+  return out;
+}
+
+// ---------- 扫描 ----------
+// 读取启动脚本预生成的模块清单（manifest-data.js）；没有清单或清单为空时返回 null
+function readManifest() {
+  const m = window.IMMORTAL_MANIFEST;
+  if (m && m.ok === true && Array.isArray(m.modules) && m.modules.length) return m;
+  return null;
+}
+
+// 把用户选中的目录统一成 [{ path: [去掉所选文件夹本身之后的路径段], getText }]
+function listFiles(files) {
+  return Array.from(files).map((f) => ({
+    path: String(f.webkitRelativePath || f.name).split('/').slice(1),
+    getText: () => f.text(),
+  }));
+}
+// 扫描结果：modules/ 下每个含有 index.js 的一级子文件夹是一个模块（与框架的规则一致）；
+// 同一文件夹里的 config-card.js 是它的配置卡片
+async function scanDirectory(dir) {
+  const entries = listFiles(dir.files);
+  const found = new Map();
+  let sawModules = false;
+  for (const e of entries) {
+    const p = e.path;
+    if (p[0] !== 'modules') continue;
+    sawModules = true;
+    if (p.length !== 3) continue;
+    const name = p[1];
+    if (!name || name.startsWith('.')) continue;
+    const m = found.get(name) || { name, hasIndex: false, card: null, cardSource: null };
+    if (p[2] === 'index.js') m.hasIndex = true;
+    if (p[2] === 'config-card.js') m.card = e;
+    found.set(name, m);
+  }
+  if (!sawModules) return { error: '所选文件夹里没有找到 modules 子文件夹。请选中 immortal 根目录（builder 文件夹的上一级）。' };
+  const modules = Array.from(found.values())
+    .filter((m) => m.hasIndex)
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+  for (const m of modules) {
+    if (m.card) m.cardSource = await m.card.getText();
+  }
+  if (!modules.length) return { error: 'modules 下没有找到模块。模块需要是里面含有 index.js 的子文件夹。' };
+  return { modules };
+}
+
+// 执行一个模块的 config-card.js，取出它注册的卡片定义。出错时返回原因
+function loadCardDefinition(mod) {
+  if (!mod.cardSource) return { def: null, error: null };
+  let got = null;
+  let count = 0;
+  const collect = (def) => {
+    count++;
+    if (count > 1) throw new Error('config-card.js 调用了多次 ImmortalCard.define');
+    got = def;
+  };
+  try {
+    // 把 ImmortalCard 作为参数传进去，卡片文件里照常写 ImmortalCard.define({...})
+    new Function('ImmortalCard', String(mod.cardSource))({ define: collect });
+  } catch (e) {
+    return { def: null, error: 'config-card.js 执行出错：' + ((e && e.message) || e) };
+  }
+  if (!got) return { def: null, error: 'config-card.js 没有调用 ImmortalCard.define({...})' };
+  const err = validateCardDefinition(got);
+  if (err) return { def: null, error: '卡片定义不合法：' + err };
+  if (got.name !== mod.name) return { def: null, error: '卡片声明的 name 是「' + got.name + '」，与文件夹名「' + mod.name + '」不一致' };
+  return { def: got, error: null };
+}
+
+let resolvePick = null;
+function pickWithInput() {
+  return new Promise((resolve) => {
+    resolvePick = resolve;
+    const input = $('dirInput');
+    input.value = '';
+    input.click();
+  });
+}
+async function pickDirectory() {
+  return pickWithInput();
+}
+
+function showWelcomeMsg(text) {
+  $('welcomeMsg').textContent = text;
+  $('welcomeMsg').className = 'bad';
+}
+async function startScan(rescan) {
+  if (rescan && !window.confirm('重新扫描会清空各模块卡片和原样保留区里已填写的内容，全局配置保留。继续吗？')) return;
+  $('btnBack').hidden = !rescan;
+  showWelcomeMsg('');
+  $('welcome').hidden = false;
+  $('btnScan').disabled = true;
+  try {
+    const dir = await pickDirectory();
+    if (!dir) {
+      showWelcomeMsg('已取消。需要选中 immortal 根目录才能继续。');
+      return;
+    }
+    const res = await scanDirectory(dir);
+    if (res.error) {
+      showWelcomeMsg(res.error);
+      return;
+    }
+    enterApp(res.modules);
+  } catch (e) {
+    showWelcomeMsg((e && e.message) || String(e));
+  } finally {
+    $('btnScan').disabled = false;
+  }
+}
+
+function enterApp(modules) {
+  $('moduleCards').innerHTML = '';
+  state.cards = modules.map(buildCard);
+  state.others = {};
+  renderOthers();
+  for (const c of state.cards) refreshCard(c);
+  renderModuleList();
+  renderOutput();
+  $('welcome').hidden = true;
+  $('app').hidden = false;
+  const kinds = { form: 0, custom: 0, json: 0 };
+  for (const c of state.cards) kinds[c.kind]++;
+  $('scanSummary').textContent =
+    '发现 ' +
+    state.cards.length +
+    ' 个模块（表单卡片 ' +
+    kinds.form +
+    '，自定义卡片 ' +
+    kinds.custom +
+    '，JSON 编辑 ' +
+    kinds.json +
+    '）：' +
+    (state.cards.map((c) => c.name).join('、') || '无');
+}
+
+// ---------- 模块卡片 ----------
+const KIND_LABEL = { form: '表单卡片', custom: '自定义卡片', json: 'JSON 编辑' };
+
+function buildCard(mod) {
+  const loaded = loadCardDefinition(mod);
+  const card = { name: mod.name, title: mod.name, kind: 'json', reason: loaded.error || '', def: null, enabled: 'on', touched: false, result: null };
+  if (loaded.def) {
+    card.def = loaded.def;
+    card.title = loaded.def.title || mod.name;
+    card.kind = loaded.def.custom ? 'custom' : 'form';
+  }
+  createCardDom(card);
+  if (card.kind === 'form') renderFormCard(card);
+  else if (card.kind === 'custom') renderCustomCard(card);
+  else renderJsonCard(card);
+  return card;
+}
+
+function createCardDom(card) {
+  const el = document.createElement('section');
+  el.className = 'card module';
+  el.innerHTML =
+    '<div class="cardHead"><h2><span class="chip">模块</span><span class="title"></span> <code></code></h2><span class="badge"></span></div>' +
+    '<p class="desc"></p><div class="body"></div><div class="status"></div>';
+  el.querySelector('.title').textContent = card.title;
+  el.querySelector('h2 code').textContent = card.name;
+  $('moduleCards').appendChild(el);
+  card.el = el;
+  card.body = el.querySelector('.body');
+  card.statusEl = el.querySelector('.status');
+  card.descEl = el.querySelector('.desc');
+  card.badgeEl = el.querySelector('.badge');
+}
+
+function setBadge(card, text, cls) {
+  card.badgeEl.textContent = text;
+  card.badgeEl.className = 'badge' + (cls ? ' ' + cls : '');
+}
+
+function fieldHtml(f, i) {
+  const attrs = 'data-idx="' + i + '"';
+  const head = '<span class="k">' + esc(f.label || f.key) + ' <code>' + esc(f.key) + '</code></span>';
+  let control;
+  if (f.type === 'select') {
+    control =
+      '<select ' + attrs + '><option value="">' + (f.placeholder ? '默认值：' + esc(f.placeholder) : '默认值') + '</option>' +
+      normalizeOptions(f.options).map((o) => '<option value="' + esc(o.value) + '">' + esc(o.label) + '</option>').join('') +
+      '</select>';
+  } else if (f.type === 'lines' || f.type === 'json') {
+    control = '<textarea rows="' + (f.rows || (f.type === 'json' ? 6 : 4)) + '" spellcheck="false" ' + attrs +
+      (f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : '') + '></textarea>';
+  } else {
+    control = '<input type="text" inputmode="' + (f.type === 'number' ? 'numeric' : 'text') + '" autocomplete="off" ' + attrs +
+      (f.placeholder ? ' placeholder="' + esc(f.placeholder) + '"' : '') + '>';
+  }
+  return '<label class="field">' + head + control + (f.help ? '<span class="hint">' + esc(f.help) + '</span>' : '') + '</label>';
+}
+
+function renderFormCard(card) {
+  setBadge(card, KIND_LABEL.form, 'ok');
+  card.descEl.className = 'desc';
+  card.descEl.textContent = card.def.desc || '这里的内容成为配置里「' + card.name + '」字段的值。留空表示不写入，由模块使用自己的默认值。';
+  card.body.innerHTML = '<div class="grid">' + card.def.fields.map((f, i) => fieldHtml(f, i)).join('') + '</div>';
+  card.body.querySelectorAll('[data-idx]').forEach((el) =>
+    el.addEventListener('input', () => {
+      card.touched = true;
+      refreshCard(card);
+    })
+  );
+}
+
+function renderJsonCard(card) {
+  setBadge(card, card.reason ? '卡片未加载，退回 JSON 编辑' : '未提供 config-card.js，JSON 编辑', card.reason ? 'bad' : 'warn');
+  card.descEl.className = 'desc' + (card.reason ? ' bad' : '');
+  card.descEl.textContent = card.reason
+    ? card.reason + '。这里直接编辑 JSON，模块作者修好卡片文件后重新扫描即可。'
+    : '该模块没有提供 config-card.js，这里直接编辑 JSON。它的内容原样成为配置里「' + card.name + '」字段的值。';
+  card.body.innerHTML = '<textarea rows="8" spellcheck="false" placeholder="留空 = 不写入；需要时填一个 JSON 对象，例如 {}"></textarea>';
+  card.ta = card.body.querySelector('textarea');
+  card.ta.addEventListener('input', () => {
+    card.touched = true;
+    refreshCard(card);
+  });
+}
+
+function renderCustomCard(card) {
+  setBadge(card, KIND_LABEL.custom, 'ok');
+  card.descEl.className = 'desc';
+  card.descEl.textContent = card.def.desc || '这张卡片由模块自己渲染。它的内容原样成为配置里「' + card.name + '」字段的值。';
+  try {
+    card.def.custom.render(card.body, {
+      name: card.name,
+      changed: () => {
+        card.touched = true;
+        refreshCard(card);
+      },
+    });
+  } catch (e) {
+    // 渲染失败：退回 JSON 编辑，不让一张卡片拖垮整个页面
+    card.reason = '卡片渲染出错：' + ((e && e.message) || e);
+    card.kind = 'json';
+    card.body.innerHTML = '';
+    renderJsonCard(card);
+  }
+}
+
+// 读取一张卡片的当前配置。永远返回 { ok, value | error }，不抛错
+function readCard(card) {
+  try {
+    if (card.kind === 'form') {
+      const value = {};
+      card.def.fields.forEach((f, i) => {
+        const el = card.body.querySelector('[data-idx="' + i + '"]');
+        const raw = el ? el.value : '';
+        const s = String(raw).trim();
+        if (s === '') return;
+        if (f.type === 'number') {
+          if (!/^-?\d+(\.\d+)?$/.test(s)) throw new Error('「' + (f.label || f.key) + '」不是数字：' + s);
+          value[f.key] = Number(s);
+        } else if (f.type === 'lines') {
+          value[f.key] = s.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        } else if (f.type === 'json') {
+          try {
+            value[f.key] = JSON.parse(s);
+          } catch (e) {
+            throw new Error('「' + (f.label || f.key) + '」不是合法 JSON：' + e.message);
+          }
+        } else {
+          value[f.key] = s;
+        }
+      });
+      return { ok: true, value };
+    }
+    if (card.kind === 'custom') {
+      const r = card.def.custom.read();
+      if (!isPlainObject(r)) throw new Error('read() 必须返回 { ok: true, value } 或 { ok: false, error }');
+      if (r.ok === false) return { ok: false, error: String(r.error || '未知错误') };
+      return { ok: true, value: r.value };
+    }
+    const s = card.ta.value.trim();
+    if (!s) return { ok: true, value: {} };
+    return { ok: true, value: JSON.parse(s) };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || String(e) };
+  }
+}
+
+// 把导入的一段配置填进卡片。成功返回 null，失败返回原因
+function fillCard(card, section) {
+  try {
+    if (card.kind === 'form') {
+      card.def.fields.forEach((f, i) => {
+        const el = card.body.querySelector('[data-idx="' + i + '"]');
+        if (!el) return;
+        const v = section[f.key];
+        if (v === undefined || v === null) el.value = '';
+        else if (f.type === 'lines') el.value = Array.isArray(v) ? v.join('\n') : String(v);
+        else if (f.type === 'json') el.value = JSON.stringify(v, null, 2);
+        else el.value = typeof v === 'object' ? JSON.stringify(v) : String(v);
+      });
+    } else if (card.kind === 'custom') {
+      card.def.custom.fill(section);
+    } else {
+      card.ta.value = Object.keys(section).length ? JSON.stringify(section, null, 2) : '';
+    }
+    return null;
+  } catch (e) {
+    return '卡片填充失败：' + ((e && e.message) || e);
+  }
+}
+
+function refreshCard(card) {
+  card.result = readCard(card);
+  if (card.kind === 'json' && card.result.ok && !isPlainObject(card.result.value)) {
+    card.result = { ok: false, error: '必须是 JSON 对象' };
+  }
+  if (card.result.ok) {
+    card.statusEl.className = 'status ok';
+    card.statusEl.textContent = Object.keys(card.result.value).length ? '配置有效' : '全部留空：不写入，使用模块的默认值';
+  } else {
+    card.statusEl.className = 'status bad';
+    card.statusEl.textContent = '配置有误：' + card.result.error;
+  }
+  renderModuleList();
+  renderOutput();
+}
+
+// ---------- 模块启停 ----------
+function renderModuleList() {
+  $('moduleBody').innerHTML = state.cards
+    .map((c) => {
+      const bad = c.result && !c.result.ok;
+      const badge =
+        c.kind === 'json' && c.reason ? '<span class="badge bad">卡片未加载</span>' :
+        '<span class="badge ok">' + KIND_LABEL[c.kind] + '</span>';
+      const st = bad ? '<span class="bad">配置有误</span>' : c.enabled === 'off' ? '<span class="warn">已停用</span>' : '<span class="ok">已启用</span>';
+      const nameCell = '<code>' + esc(c.name) + '</code>' + (c.title !== c.name ? '<div class="hint">' + esc(c.title) + '</div>' : '');
+      return '<tr><td>' + nameCell + '</td><td>' + badge + '</td><td>' + st + '</td><td><input type="checkbox" data-name="' + esc(c.name) + '"' +
+        (c.enabled === 'on' ? ' checked' : '') + '></td></tr>';
+    })
+    .join('');
+  $('moduleBody')
+    .querySelectorAll('input[type=checkbox]')
+    .forEach((cb) =>
+      cb.addEventListener('change', () => {
+        const c = state.cards.find((x) => x.name === cb.dataset.name);
+        if (!c) return;
+        c.enabled = cb.checked ? 'on' : 'off';
+        renderModuleList();
+        renderOutput();
+      })
+    );
+  $('moduleEmpty').style.display = state.cards.length ? 'none' : '';
+}
+
+// ---------- 导入旧配置 ----------
+function renderOthers() {
+  const keys = Object.keys(state.others);
+  $('othersWrap').hidden = keys.length === 0;
+  const ul = $('othersList');
+  ul.innerHTML = '';
+  for (const key of keys) {
+    const li = document.createElement('li');
+    const k = document.createElement('code');
+    k.className = 'k';
+    k.textContent = key;
+    const pre = document.createElement('pre');
+    pre.textContent = JSON.stringify(state.others[key], null, 2);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = '删除';
+    btn.addEventListener('click', () => {
+      delete state.others[key];
+      renderOthers();
+      renderOutput();
+    });
+    li.appendChild(k);
+    li.appendChild(pre);
+    li.appendChild(btn);
+    ul.appendChild(li);
+  }
+}
+
+function doImport() {
+  const box = $('importResult');
+  const p = parseConfigText($('importText').value);
+  if (!p.ok) {
+    box.className = 'result bad';
+    box.textContent = '导入失败：' + p.error;
+    return;
+  }
+  if (!isPlainObject(p.value)) {
+    box.className = 'result bad';
+    box.textContent = '导入失败：最外层必须是 JSON 对象（{ ... }）';
+    return;
+  }
+  const sp = splitConfig(
+    p.value,
+    (name) => state.cards.some((c) => c.name === name)
+  );
+  const overwrite = $('importOverwrite').checked;
+  const notes = [];
+  for (const key of Object.keys(sp.globals)) {
+    const f = GLOBAL_FIELDS.find((x) => x.key === key);
+    const v = sp.globals[key];
+    let s = v === null || v === undefined ? '' : String(v);
+    if (f.type === 'enum') {
+      const low = s.trim().toLowerCase();
+      if (f.options.includes(low)) s = low;
+      else {
+        notes.push('全局字段 ' + key + ' 的值「' + s + '」无法识别，已忽略');
+        s = '';
+      }
+    }
+    state.globals[key] = s;
+    $('g_' + key).value = s;
+  }
+  let filled = 0;
+  let skipped = 0;
+  let keptRaw = 0;
+  for (const im of sp.modules) {
+    const card = state.cards.find((c) => c.name === im.name);
+    if (!overwrite && card.touched) {
+      skipped++;
+      continue;
+    }
+    const t = takeEnable(im.value);
+    const err = fillCard(card, t.rest);
+    if (err) {
+      state.others[im.name] = im.value;
+      keptRaw++;
+      notes.push('模块「' + im.name + '」' + err + '，这一段已原样保留');
+    } else {
+      card.enabled = t.enabled;
+      card.touched = true;
+      filled++;
+      refreshCard(card);
+    }
+  }
+  const otherKeys = Object.keys(sp.others);
+  if (otherKeys.length) Object.assign(state.others, sp.others);
+  renderOthers();
+  renderModuleList();
+  renderOutput();
+  box.className = 'result ok';
+  box.textContent =
+    '已应用：全局字段 ' +
+    Object.keys(sp.globals).length +
+    ' 个；模块卡片填入 ' +
+    filled +
+    ' 个、跳过 ' +
+    skipped +
+    ' 个、原样保留 ' +
+    keptRaw +
+    ' 个；其它顶层字段 ' +
+    otherKeys.length +
+    ' 个进入原样保留区。' +
+    (notes.length ? ' ' + notes.join('；') : '');
+}
+
+// ---------- 全局配置 ----------
+function renderGlobalFields() {
+  $('globalFields').innerHTML = GLOBAL_FIELDS.map((f) => {
+    const input =
+      f.type === 'enum'
+        ? '<select id="g_' + f.key + '"><option value="">默认值：' + esc(f.placeholder) + '</option>' +
+          f.options.map((o) => '<option value="' + o + '">' + o + '</option>').join('') + '</select>'
+        : '<input type="text" id="g_' + f.key + '" inputmode="' + (f.type === 'number' ? 'numeric' : 'text') + '" placeholder="' +
+          esc(f.placeholder) + '" autocomplete="off">';
+    return '<label class="field"><span class="k">' + esc(f.label || f.key) + ' <code>' + esc(f.key) + '</code></span>' + input + '<span class="hint">' + esc(f.desc) + '</span></label>';
+  }).join('');
+  for (const f of GLOBAL_FIELDS) {
+    const el = $('g_' + f.key);
+    el.addEventListener('input', () => {
+      state.globals[f.key] = el.value;
+      renderOutput();
+    });
+  }
+}
+
+// ---------- 生成新配置 ----------
+function renderOutput() {
+  lastOut = buildOutput({
+    globals: state.globals,
+    others: state.others,
+    cards: state.cards.map((c) => ({ name: c.name, enabled: c.enabled, result: c.result })),
+  });
+  $('outText').innerHTML = highlightJson(lastOut.text);
+  $('outMeta').textContent = (lastOut.text.length / 1024).toFixed(1) + ' KB';
+  const ul = $('outErrors');
+  ul.innerHTML = '';
+  for (const e of lastOut.errors) {
+    const li = document.createElement('li');
+    li.className = 'bad';
+    li.textContent = e;
+    ul.appendChild(li);
+  }
+  for (const w of lastOut.warnings) {
+    const li = document.createElement('li');
+    li.className = 'warn';
+    li.textContent = w;
+    ul.appendChild(li);
+  }
+  const total = state.cards.length;
+  const written = lastOut.enabled + lastOut.disabled;
+  $('outSummary').textContent =
+    '模块 ' + total + ' 个，写入 ' + written + ' 个（启用 ' + lastOut.enabled + '，停用 ' +
+    lastOut.disabled + '）' + (lastOut.empty ? '，' + lastOut.empty + ' 个为空未写入' : '') + (lastOut.errors.length ? '，有 ' + lastOut.errors.length + ' 处错误' : '');
+  $('btnCopyPretty').disabled = lastOut.errors.length > 0;
+  $('btnCopyCompact').disabled = lastOut.errors.length > 0;
+  $('copyResult').textContent = '';
+  $('copyResult').className = '';
+}
+
+function copyText(text) {
+  const done = (ok) => {
+    $('copyResult').textContent = ok ? '已复制到剪贴板' : '复制失败，请手动选中上方文本复制';
+    $('copyResult').className = ok ? 'ok' : 'bad';
+  };
+  const fallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch (_) {}
+    document.body.removeChild(ta);
+    done(ok);
+  };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(() => done(true), fallback);
+  } else {
+    fallback();
+  }
+}
+
+// ---------- 绑定与初始化 ----------
+renderGlobalFields();
+renderOthers();
+renderModuleList();
+renderOutput();
+
+$('btnScan').addEventListener('click', () => startScan(false));
+$('btnRescan').addEventListener('click', () => startScan(true));
+$('btnBack').addEventListener('click', () => {
+  $('welcome').hidden = true;
+});
+$('dirInput').addEventListener('change', () => {
+  const r = resolvePick;
+  resolvePick = null;
+  if (r) r($('dirInput').files && $('dirInput').files.length ? { kind: 'files', files: $('dirInput').files } : null);
+});
+$('dirInput').addEventListener('cancel', () => {
+  const r = resolvePick;
+  resolvePick = null;
+  if (r) r(null);
+});
+$('btnImport').addEventListener('click', doImport);
+$('btnImportClear').addEventListener('click', () => {
+  $('importText').value = '';
+  $('importResult').textContent = '';
+  $('importResult').className = 'result';
+});
+$('btnCopyPretty').addEventListener('click', () => copyText(lastOut.text));
+$('btnCopyCompact').addEventListener('click', () => copyText(lastOut.compact));
+
+// 启动：启动脚本已扫描（manifest-data.js 存在）就直接进主界面；否则显示欢迎页手动选文件夹
+(() => {
+  const m = readManifest();
+  if (m) {
+    enterApp(m.modules);
+    $('modeBadge').hidden = false;
+    $('modeBadge').textContent = '已自动扫描' + (m.scannedAt ? ' · ' + m.scannedAt : '');
+  } else {
+    $('welcome').hidden = false;
+    if (window.IMMORTAL_MANIFEST && Array.isArray(window.IMMORTAL_MANIFEST.modules)) {
+      showWelcomeMsg('启动脚本扫描到 modules 下没有模块。模块需要是里面含有 index.js 的子文件夹。');
+    }
+  }
+})();
+</script>
+</body>
+</html>

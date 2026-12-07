@@ -1,0 +1,12 @@
+# 运行时产物
+.jtydn_*.json
+**/.jtydn_*.json
+*.log
+log
+node_modules/
+
+# 生成器扫描产物（使用者拿到仓库后重新扫描自动生成）
+builder/manifest-data.js
+
+# 凭证类文件
+**/jtydn_firm_auth.json
