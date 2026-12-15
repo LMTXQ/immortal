@@ -2,7 +2,7 @@
  * TeleAgent 星辰超级智能体 (agent.teleai.com.cn) 保活模块
  * ================================================
  * 云电脑「长时间未活跃」后会关机（实测约 1 小时，期间有真实操作则重新计时），更久不活跃会被回收。
- * 本模块用 cookie 重放网页前端对实例管理接口的调用，并模拟一次「AI 操作云电脑」的文件操作。
+ * 本模块用自动获取的 x-token 重放网页前端对实例管理接口的调用，并模拟一次「AI 操作云电脑」的文件操作。
  * 接口与参数对齐前端 assets/ta-web/index-*.js（2026-12-04 核对）：
  *   1. GET  /teleagent                                  —— 模拟打开页面
  *   2. GET  /superCowork/sapi/cowork/user_info          —— 校验登录态（x-token 头）
@@ -55,9 +55,9 @@
  *     为避免对工作区根目录执行删除/移动，脚本会跳过。
  *   复合操作 CreateDelete：建随机名空文件夹→删之（零残留）。
  *
- * 配置优先级：IMMORTAL_CONFIG 的 "teleai" 段 > 环境变量 TELEAI_CONFIG(JSON) > TELEAI_COOKIE(单账号)
+ * 配置优先级：IMMORTAL_CONFIG 的 "teleai" 段 > 环境变量 TELEAI_CONFIG(JSON)
  *   "teleai": {
- *     "accounts": [{"cookie": "UM_distinctid=...; x-token=...; ...", "remark": "主号"}],
+ *     "accounts": [{"username": "your_account", "password": "***", "remark": "主号"}],
  *     "enable": true,
  *     "aiOperate": true,           // 可选，false 关闭「AI 实操」，只调用实例接口（默认 true）
  *     "aiAction": "ListFiles",     // 可选，aiuse 操作名，不填默认 ListFiles（只读）
@@ -67,9 +67,14 @@
  *     "aiShowResult": false,       // 可选，true 时日志打印 action 响应片段（排错用）
  *     "interval": 1000             // 可选，多账号之间的间隔毫秒（默认 1000）
  *   }
- * cookie 获取：https://agent.teleai.com.cn/teleagent 登录后 F12 控制台执行
- *   document.cookie 整串复制（脚本自动提取 x-token）
- * x-token 有效期约 29 天，剩余不足 7 天告警；过期需重新复制 cookie。
+ *
+ * 【token 全自动托管（2026-12-15 起）】只需配置 username + password，不再需要手工复制 cookie。
+ *   状态文件 modules/teleai/.token_state.json 按 username 保存 token，多账号互不干扰：
+ *     { "version": 1, "accounts": { "<username>": { "token": "...", "exp": 1799810185, "updatedAt": 1797218185000 } } }
+ *   每轮流程：状态文件有 token 且剩余 >7 天 → 直接复用；
+ *             没有 / 剩余 ≤7 天 / 接口返回登录失效 → 用账号密码自动登录换新 token 并回写状态文件。
+ *   登录链路见下方「账号密码登录」小节（滑块验证码自动识别，纯 Node 内置模块实现）。
+ *   token 有效期约 29 天。
  * 注意：status=3(关机)时 start 只是把实例重新排队开机（需 1~5 分钟），本轮不再做 connect/refresh/AI 实操；
  * 若实例被彻底释放（列表为空），需要用户在站点上重新创建云电脑，脚本无法代办。
  */
@@ -77,6 +82,10 @@
 'use strict';
 
 const https = require('https');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const fs = require('fs');
+const path = require('path');
 
 // AI 实操云电脑相关（v3）：文件服务地址发现网关 + action 操作集
 const GATEWAY_HOST = 'gwyilian.ctyun.cn';
@@ -98,11 +107,6 @@ const UA =
   'Chrome/131.0.0.0 Safari/537.36';
 
 // ==================== 工具 ====================
-function getCookieValue(cookieStr, name) {
-  const m = cookieStr.match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
-  return m ? m[1] : null;
-}
-
 /** 解析 JWT payload（不校验签名），返回 { exp, iat, accountId } 或 null */
 function parseJwt(jwt) {
   try {
@@ -114,9 +118,427 @@ function parseJwt(jwt) {
   }
 }
 
+// ==================== 账号密码登录（自动换取 x-token） ====================
+// 链路（2026-12-15 实测打通，全部由账号密码自动完成）：
+//   ① GET  agent.teleai.com.cn/superCowork/sapi/cowork/auth?source=01
+//        → 302 aicloud-api/upms/public/auth/authorize → 301 www.teleai.com.cn → 302 /master-auth
+//        从最终 /master-auth 的 query 里取 redirect_uri 与 client_id
+//   ② 滑块验证码（AJ-Captcha blockPuzzle）：
+//        POST /teleai-api/upms/public/captcha/get   {captchaType:"blockPuzzle"}
+//          → repData{originalImageBase64, jigsawImageBase64, token, secretKey}
+//        本地解码 PNG、模板匹配定位缺口 → POST .../captcha/check {pointJson: AES-ECB(secretKey, point), token}
+//        repCode="0000" 通过；业务票据 = AES-128-ECB(secretKey, `${token}---${JSON.stringify(point)}`)
+//   ③ GET  /teleai-api/upms/public/auth/getRsaPublicKey → {keyId, publicKey(spki base64)}
+//   ④ POST /teleai-api/upms/public/auth/accountNameLogin
+//        密码加密：随机 aesKey(16B)+iv(12B)，AES-128-GCM，
+//                  AAD=`loginName=..&keyId=..&timestamp=..&requestId=..&clientId=..`（字段顺序固定）
+//                  encryptedKeyIv = RSA-OAEP(SHA-256)(aesKey||iv)
+//        captchaCheckResult 必须是对象 { captchaVerification: "②的票据" }（传裸字符串服务端会 500）
+//        → code="10980001" 成功，data.redirectUri
+//   ⑤ GET  data.redirectUri → 登录成功页，内嵌 teleai-cowork://auth?token=<JWT>
+//        该 token 即 x-token（形如 "Em9xR4:<jwt>"），有效期约 29 天
+//   实测：仅带 `x-token` 一个 cookie 字段即可通过 user_info / instance/list / unread_count / gateway。
+const LOGIN_HOST = 'www.teleai.com.cn';
+const LOGIN_ORIGIN = `https://${LOGIN_HOST}`;
+const UPMS_API = `${LOGIN_ORIGIN}/teleai-api/upms/public`;
+const ENTRY_URL = `${ORIGIN}/superCowork/sapi/cowork/auth?source=01`;
+
+/** 简化 cookie jar：按域后缀存/取，用于跟随登录跳转（登录链路跨多个子域） */
+class CookieJar {
+  constructor() {
+    this.map = new Map(); // domain -> { name: value }
+  }
+  absorb(url, setCookieList) {
+    let host;
+    try { host = new URL(url).hostname; } catch (_) { return; }
+    for (const sc of setCookieList || []) {
+      const first = String(sc).split(';')[0];
+      const eq = first.indexOf('=');
+      if (eq < 0) continue;
+      const name = first.slice(0, eq).trim();
+      const value = first.slice(eq + 1).trim();
+      const dm = String(sc).match(/domain=([^;]+)/i);
+      const domain = dm ? dm[1].trim().replace(/^\./, '') : host;
+      if (!this.map.has(domain)) this.map.set(domain, {});
+      // 空值不覆盖已有非空值（服务端常用空 cookie 做清除，会误伤同名有效值）
+      if (value === '' && this.map.get(domain)[name]) continue;
+      this.map.get(domain)[name] = value;
+    }
+  }
+  header(url) {
+    let host;
+    try { host = new URL(url).hostname; } catch (_) { return ''; }
+    const parts = [];
+    for (const [domain, kv] of this.map) {
+      if (host === domain || host.endsWith('.' + domain)) {
+        for (const [k, v] of Object.entries(kv)) parts.push(`${k}=${v}`);
+      }
+    }
+    return parts.join('; ');
+  }
+}
+
+/** 跨域 HTTP（登录链路要访问多个 host，模块原有的 request 固定 HOST，不适用） */
+function anyRequest(url, { method = 'GET', headers = {}, body = null, timeout = 20000 } = {}) {
+  return new Promise((resolve) => {
+    let u;
+    try { u = new URL(url); } catch (e) { return resolve({ status: 0, headers: {}, body: String(e.message) }); }
+    const h = { 'User-Agent': UA, Accept: '*/*', 'Accept-Language': 'zh-CN,zh;q=0.9', ...headers };
+    let payload = null;
+    if (body !== null && body !== undefined) {
+      payload = typeof body === 'string' ? body : JSON.stringify(body);
+      if (!h['Content-Type']) h['Content-Type'] = 'application/json';
+      h['Content-Length'] = Buffer.byteLength(payload);
+    }
+    const req = https.request(
+      { hostname: u.hostname, port: u.port || 443, path: u.pathname + u.search, method, headers: h },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
+      }
+    );
+    req.on('error', (e) => resolve({ status: 0, headers: {}, body: String(e.message) }));
+    req.setTimeout(timeout, () => req.destroy(new Error('请求超时')));
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+/** 跟随重定向，返回 { chain, final:{status, body, headers} }，沿途 cookie 写入 jar */
+async function followRedirects(url, jar, max = 12) {
+  const chain = [];
+  let cur = url;
+  for (let i = 0; i < max; i++) {
+    const res = await anyRequest(cur, { headers: { Cookie: jar.header(cur), Referer: `${LOGIN_ORIGIN}/` } });
+    jar.absorb(cur, res.headers['set-cookie']);
+    chain.push({ url: cur, status: res.status, location: res.headers.location || null });
+    if (res.status >= 300 && res.status < 400 && res.headers.location) {
+      try { cur = new URL(res.headers.location, cur).toString(); } catch (_) { break; }
+      continue;
+    }
+    return { chain, final: res };
+  }
+  return { chain, final: { status: 0, body: '重定向次数过多', headers: {} } };
+}
+
+/** AES-128-ECB + PKCS7，key 为 secretKey 原文 UTF-8（对齐 AJ-Captcha 前端） */
+function aesEcbBase64(keyUtf8, plaintext) {
+  const c = crypto.createCipheriv('aes-128-ecb', Buffer.from(keyUtf8, 'utf8'), null);
+  return Buffer.concat([c.update(Buffer.from(plaintext, 'utf8')), c.final()]).toString('base64');
+}
+
+/** AES-128-GCM 加密，返回 { ciphertext, tag }（base64），AAD 参与认证 */
+function aesGcmEncrypt(aesKey, iv, plaintext, aad) {
+  const c = crypto.createCipheriv('aes-128-gcm', aesKey, iv, { authTagLength: 16 });
+  c.setAAD(Buffer.from(aad, 'utf8'));
+  const enc = Buffer.concat([c.update(Buffer.from(plaintext, 'utf8')), c.final()]);
+  return { ciphertext: enc.toString('base64'), tag: c.getAuthTag().toString('base64') };
+}
+
+/** RSA-OAEP(SHA-256) 加密，公钥为 spki DER 的 base64 */
+function rsaOaepBase64(spkiDer, data) {
+  const keyObj = crypto.createPublicKey({ key: spkiDer, format: 'der', type: 'spki' });
+  return crypto
+    .publicEncrypt({ key: keyObj, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: 'sha256' }, data)
+    .toString('base64');
+}
+
+/**
+ * 解码 PNG（8bit、非交错，支持 colorType 2/3/6），返回 { width, height, data(RGBA) }。
+ * 验证码图片是 PNG，Node 无内置解码器，这里手工解（zlib 解压 + 5 种行过滤器还原）。
+ */
+function decodePNG(buf) {
+  let pos = 8;
+  let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
+  const idat = [];
+  let plte = null, trns = null;
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString('ascii', pos + 4, pos + 8);
+    const data = buf.slice(pos + 8, pos + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0); height = data.readUInt32BE(4);
+      bitDepth = data[8]; colorType = data[9]; interlace = data[12];
+    } else if (type === 'PLTE') plte = data;
+    else if (type === 'tRNS') trns = data;
+    else if (type === 'IDAT') idat.push(data);
+    else if (type === 'IEND') break;
+    pos += 12 + len;
+  }
+  if (bitDepth !== 8) throw new Error(`PNG 位深 ${bitDepth} 不支持`);
+  if (interlace !== 0) throw new Error('PNG 交错格式不支持');
+  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType];
+  if (!channels) throw new Error(`PNG colorType=${colorType} 不支持`);
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const out = Buffer.alloc(height * stride);
+  let p = 0;
+  for (let y = 0; y < height; y++) {
+    const ft = raw[p++];
+    const row = raw.slice(p, p + stride); p += stride;
+    const cur = out.slice(y * stride, (y + 1) * stride);
+    const prev = y > 0 ? out.slice((y - 1) * stride, y * stride) : null;
+    for (let i = 0; i < stride; i++) {
+      const a = i >= channels ? cur[i - channels] : 0;
+      const b = prev ? prev[i] : 0;
+      const c = i >= channels && prev ? prev[i - channels] : 0;
+      let v = row[i];
+      if (ft === 1) v += a;
+      else if (ft === 2) v += b;
+      else if (ft === 3) v += (a + b) >> 1;
+      else if (ft === 4) {
+        const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      cur[i] = v & 0xff;
+    }
+  }
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    if (colorType === 6) {
+      rgba[i * 4] = out[i * 4]; rgba[i * 4 + 1] = out[i * 4 + 1];
+      rgba[i * 4 + 2] = out[i * 4 + 2]; rgba[i * 4 + 3] = out[i * 4 + 3];
+    } else if (colorType === 2) {
+      rgba[i * 4] = out[i * 3]; rgba[i * 4 + 1] = out[i * 3 + 1];
+      rgba[i * 4 + 2] = out[i * 3 + 2]; rgba[i * 4 + 3] = 255;
+    } else if (colorType === 3) {
+      const idx = out[i];
+      rgba[i * 4] = plte[idx * 3]; rgba[i * 4 + 1] = plte[idx * 3 + 1]; rgba[i * 4 + 2] = plte[idx * 3 + 2];
+      rgba[i * 4 + 3] = trns && idx < trns.length ? trns[idx] : 255;
+    } else {
+      throw new Error(`PNG colorType=${colorType} 未实现`);
+    }
+  }
+  return { width, height, data: rgba };
+}
+
+/**
+ * 定位滑块缺口：取滑块图不透明像素作模板，在底图上滑动。
+ * 缺口区域 = 半透明黑影压暗的原图，故 bg ≈ k·piece（亮度线性相关），
+ * 对每个候选 x 拟合系数 k 并取残差平方和最小者——不受缺口外图案干扰。
+ * 返回 310 坐标系下的 x（调用方按实际面板宽度换算）。
+ */
+function detectGap(bg, piece) {
+  const lum = (img, x, y) => {
+    const o = (y * img.width + x) * 4;
+    return 0.299 * img.data[o] + 0.587 * img.data[o + 1] + 0.114 * img.data[o + 2];
+  };
+  const alpha = (img, x, y) => img.data[(y * img.width + x) * 4 + 3];
+  const solid = [];
+  for (let y = 0; y < piece.height; y++) {
+    for (let x = 0; x < piece.width; x++) {
+      if (alpha(piece, x, y) > 200) solid.push([x, y]);
+    }
+  }
+  if (!solid.length) throw new Error('滑块图无不透明区域');
+  const pLum = solid.map(([x, y]) => lum(piece, x, y));
+  let bestOx = 0, bestRes = Infinity;
+  for (let ox = 0; ox <= bg.width - piece.width; ox++) {
+    let num = 0, den = 0;
+    for (let i = 0; i < solid.length; i++) {
+      const [px, py] = solid[i];
+      const b = lum(bg, ox + px, py);
+      num += b * pLum[i];
+      den += pLum[i] * pLum[i];
+    }
+    if (!den || solid.length < 100) continue;
+    const k = num / den;
+    let res = 0;
+    for (let i = 0; i < solid.length; i++) {
+      const [px, py] = solid[i];
+      const d = lum(bg, ox + px, py) - k * pLum[i];
+      res += d * d;
+    }
+    res /= solid.length;
+    if (res < bestRes) { bestRes = res; bestOx = ox; }
+  }
+  return bestOx;
+}
+
+/** ② 滑块验证码：返回业务票据字符串（失败抛错） */
+async function solveCaptcha(jar, log) {
+  const headers = { Origin: LOGIN_ORIGIN, Referer: `${LOGIN_ORIGIN}/` };
+  let lastErr = '未知原因';
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    const g = await anyRequest(`${UPMS_API}/captcha/get`, {
+      method: 'POST',
+      headers: { ...headers, Cookie: jar.header(`${UPMS_API}/captcha/get`) },
+      body: { captchaType: 'blockPuzzle' },
+    });
+    let gj = null;
+    try { gj = JSON.parse(g.body); } catch (_) {}
+    if (!gj || gj.repCode !== '0000' || !gj.repData) {
+      lastErr = `captcha/get ${gj ? gj.repMsg || gj.repCode : `HTTP ${g.status}`}`;
+      await new Promise((r) => setTimeout(r, 1000));
+      continue;
+    }
+    const { originalImageBase64, jigsawImageBase64, token, secretKey } = gj.repData;
+    let gapX;
+    try {
+      gapX = detectGap(
+        decodePNG(Buffer.from(originalImageBase64, 'base64')),
+        decodePNG(Buffer.from(jigsawImageBase64, 'base64'))
+      );
+    } catch (e) {
+      lastErr = `缺口识别失败: ${e.message}`;
+      await new Promise((r) => setTimeout(r, 800));
+      continue;
+    }
+    const point = { x: gapX, y: 5 };
+    const pointJson = secretKey ? aesEcbBase64(secretKey, JSON.stringify(point)) : JSON.stringify(point);
+    const ck = await anyRequest(`${UPMS_API}/captcha/check`, {
+      method: 'POST',
+      headers: { ...headers, Cookie: jar.header(`${UPMS_API}/captcha/check`) },
+      body: { captchaType: 'blockPuzzle', pointJson, token },
+    });
+    let cj = null;
+    try { cj = JSON.parse(ck.body); } catch (_) {}
+    if (cj && cj.repCode === '0000') {
+      log(`   验证码第 ${attempt} 次通过（缺口 x=${gapX}）`);
+      return secretKey ? aesEcbBase64(secretKey, `${token}---${JSON.stringify(point)}`) : `${token}---${JSON.stringify(point)}`;
+    }
+    lastErr = `captcha/check ${cj ? cj.repMsg || cj.repCode : `HTTP ${ck.status}`}（识别 x=${gapX}）`;
+    await new Promise((r) => setTimeout(r, 700));
+  }
+  throw new Error(`滑块验证码未通过：${lastErr}`);
+}
+
+/**
+ * 账号密码登录，返回 { token, exp } 或 { err }。
+ * token 形如 "Em9xR4:<jwt>"，可直接作为 x-token 头与 cookie 使用。
+ */
+async function loginByPassword(username, password, log) {
+  const jar = new CookieJar();
+  try {
+    // ① 取 redirect_uri / client_id
+    const r1 = await followRedirects(ENTRY_URL, jar);
+    const hop = [...r1.chain].reverse().find((c) => c.location && String(c.location).includes('master-auth'));
+    if (!hop) return { err: '未拿到 master-auth 跳转（登录入口可能已变更）' };
+    const loc = String(hop.location).startsWith('http') ? hop.location : new URL(hop.location, hop.url).toString();
+    const mu = new URL(loc);
+    const redirectUri = mu.searchParams.get('redirect_uri');
+    const clientId = mu.searchParams.get('client_id');
+    if (!redirectUri || !clientId) return { err: 'master-auth 缺少 redirect_uri / client_id' };
+    log(`   登录入口就绪（client_id=${clientId.slice(0, 8)}…）`, true);
+
+    // ② 滑块验证码
+    const captchaCheckResult = await solveCaptcha(jar, log);
+
+    // ③ 服务端 RSA 公钥
+    const kp = await anyRequest(`${UPMS_API}/auth/getRsaPublicKey`, {
+      headers: { Cookie: jar.header(`${UPMS_API}/auth/getRsaPublicKey`), Origin: LOGIN_ORIGIN, Referer: `${LOGIN_ORIGIN}/` },
+    });
+    let kpj = null;
+    try { kpj = JSON.parse(kp.body); } catch (_) {}
+    if (!kpj || String(kpj.code) !== '10980001' || !kpj.data || !kpj.data.publicKey) {
+      return { err: `getRsaPublicKey 失败: ${String(kp.body).slice(0, 120)}` };
+    }
+    const { keyId, publicKey: serverPubB64 } = kpj.data;
+
+    // ④ 加密密码并登录
+    const loginName = String(username).trim().toLowerCase();
+    const ts = Date.now();
+    const requestId = randomUuid();
+    const aesKey = crypto.randomBytes(16);
+    const aesIv = crypto.randomBytes(12);
+    const aad = `loginName=${loginName}&keyId=${keyId}&timestamp=${ts}&requestId=${requestId}&clientId=${clientId}`;
+    const enc = aesGcmEncrypt(aesKey, aesIv, String(password), aad);
+    const encryptedKeyIv = rsaOaepBase64(Buffer.from(serverPubB64, 'base64'), Buffer.concat([aesKey, aesIv]));
+    // publicKey：前端每次登录临时生成的设备公钥（服务端不校验其私钥，仅作设备标识）
+    const device = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'der' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'der' },
+    });
+    const loginBody = {
+      loginName,
+      keyId,
+      timestamp: ts,
+      requestId,
+      redirectUri,
+      clientId,
+      encryptedKeyIv,
+      ciphertext: enc.ciphertext,
+      tag: enc.tag,
+      invitationCode: '',
+      captchaCheckResult: { captchaVerification: captchaCheckResult },
+      publicKey: device.publicKey.toString('base64'),
+    };
+    const lg = await anyRequest(`${UPMS_API}/auth/accountNameLogin`, {
+      method: 'POST',
+      headers: {
+        Cookie: jar.header(`${UPMS_API}/auth/accountNameLogin`),
+        Origin: LOGIN_ORIGIN,
+        Referer: `${LOGIN_ORIGIN}/master-auth`,
+      },
+      body: loginBody,
+    });
+    let lgj = null;
+    try { lgj = JSON.parse(lg.body); } catch (_) {}
+    if (!lgj || String(lgj.code) !== '10980001' || !lgj.data || !lgj.data.redirectUri) {
+      const code = lgj ? String(lgj.code) : `HTTP ${lg.status}`;
+      const msg = (lgj && (lgj.message || lgj.msg)) || String(lg.body).slice(0, 120);
+      return { err: `登录失败 code=${code} ${msg}` };
+    }
+
+    // ⑤ 跟随 redirectUri，从登录成功页取 token 明文
+    const r5 = await followRedirects(lgj.data.redirectUri, jar);
+    const m = String(r5.final.body).match(/teleai-cowork:[\\/]+auth\?token=([^"'\s]+)/);
+    if (!m) return { err: '登录成功但页面里没有 token（页面结构可能已变更）' };
+    const token = decodeURIComponent(m[1]);
+    const jwt = parseJwt(token);
+    if (!jwt || !jwt.exp) return { err: '取到的 token 无法解析 exp' };
+    return { token, exp: Number(jwt.exp) };
+  } catch (e) {
+    return { err: `登录异常: ${e.message}` };
+  }
+}
+
+// ==================== token 状态文件（多账号） ====================
+// 按 username 为键保存，避免账号增删/调整顺序时 token 错位。
+// 结构：{ version:1, accounts:{ "<username>": { token, exp, updatedAt } } }
+const TOKEN_STATE_FILE = '.token_state.json';
+
+function loadTokenState(ctx) {
+  const file = path.join(ctx.moduleDir, TOKEN_STATE_FILE);
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (j && typeof j === 'object' && j.accounts && typeof j.accounts === 'object') return j;
+  } catch (_) {}
+  return { version: 1, accounts: {} };
+}
+
+function saveTokenState(ctx, state) {
+  const file = path.join(ctx.moduleDir, TOKEN_STATE_FILE);
+  try {
+    // 先写临时文件再原子替换，避免进程被强杀时留下坏 JSON（坏文件的代价是所有账号重新登录）
+    const tmp = file + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+    fs.renameSync(tmp, file);
+    return null;
+  } catch (e) {
+    return e.message;
+  }
+}
+
+/** 取该账号可用的 token（剩余 >7 天才算可用），没有则返回 null */
+function getUsableToken(state, username) {
+  const rec = state.accounts[String(username).toLowerCase()];
+  if (!rec || !rec.token) return null;
+  const jwt = parseJwt(rec.token);
+  const exp = jwt && jwt.exp ? Number(jwt.exp) : Number(rec.exp) || 0;
+  if (!exp) return null;
+  if (exp * 1000 - Date.now() < 7 * 86400000) return null;
+  return { token: rec.token, exp };
+}
+
 // ==================== HTTP（纯 https 模块） ====================
+// cookie 参数约定为 "x-token=<token>"，这里自动把 token 同时放进 x-token 请求头：
+// 部分接口（instance/* 等）只认请求头，只给 cookie 会返回 4001「当前令牌是否存在」。
 function request(method, reqPath, cookie, extraHeaders = {}, body = null) {
   return new Promise((resolve) => {
+    const m = String(cookie || '').match(/(?:^|;\s*)x-token=([^;]*)/);
     const headers = {
       'User-Agent': UA,
       Accept: 'application/json, text/plain, */*',
@@ -124,6 +546,7 @@ function request(method, reqPath, cookie, extraHeaders = {}, body = null) {
       Referer: REFERER,
       Origin: ORIGIN,
       Cookie: cookie,
+      ...(m ? { 'x-token': m[1] } : {}),
       ...extraHeaders,
     };
     if (body) headers['Content-Length'] = Buffer.byteLength(body);
@@ -204,7 +627,7 @@ function respError(resp, parsed) {
   }
   const code = err && err.code !== undefined && err.code !== null ? String(err.code) : '';
   const msg = err ? String(err.message || err.msg || '') : '';
-  if (code === '4001' || msg.includes('云端登录已失效')) return '登录已失效，请重新复制 cookie';
+  if (code === '4001' || msg.includes('云端登录已失效')) return '登录已失效';
   if (resp.status < 200 || resp.status >= 300) return `HTTP ${resp.status}`;
   if (!err) return `响应格式异常: ${String(resp.body || '').slice(0, 80)}`;
   if (code !== '' && code !== '0') return `code=${code}${msg ? ` ${msg.slice(0, 100)}` : ''}`;
@@ -368,58 +791,82 @@ async function aiOperate(ctx, remark, cookie, xToken, inst) {
 }
 
 // ==================== 配置解析 ====================
-// 优先级：IMMORTAL_CONFIG 的 teleai 段 > 环境变量 TELEAI_CONFIG(JSON) > TELEAI_COOKIE(单账号)
+// 优先级：IMMORTAL_CONFIG 的 teleai 段 > 环境变量 TELEAI_CONFIG(JSON)
+// 账号只需 username + password（cookie 由模块自动获取并托管在状态文件里）
 function resolveAccounts(ctx) {
   const sec = ctx.raw && ctx.raw.teleai && typeof ctx.raw.teleai === 'object' ? ctx.raw.teleai : null;
   if (sec && Array.isArray(sec.accounts)) {
-    const list = sec.accounts.filter((a) => a && a.cookie);
+    const list = sec.accounts.filter((a) => a && a.username && a.password);
     if (list.length) return list;
   }
   if (process.env.TELEAI_CONFIG && process.env.TELEAI_CONFIG.trim()) {
     try {
       const c = JSON.parse(process.env.TELEAI_CONFIG);
       if (Array.isArray(c.accounts) && c.accounts.length) {
-        return c.accounts.filter((a) => a && a.cookie);
+        const list = c.accounts.filter((a) => a && a.username && a.password);
+        if (list.length) return list;
+        ctx.log('TELEAI_CONFIG.accounts 里没有同时配置 username 和 password 的账号');
+      } else {
+        ctx.log('TELEAI_CONFIG.accounts 为空');
       }
-      ctx.log('TELEAI_CONFIG.accounts 为空');
     } catch (e) {
       ctx.log(`TELEAI_CONFIG 不是合法 JSON: ${e.message}`);
     }
   }
-  if (process.env.TELEAI_COOKIE && process.env.TELEAI_COOKIE.trim()) {
-    return [{ cookie: process.env.TELEAI_COOKIE.trim() }];
-  }
   return [];
+}
+
+/**
+ * 取账号可用的 x-token：优先状态文件，没有/快过期则用账号密码登录换新并回写。
+ * 返回 { token, exp, err }。force=true 时忽略现有 token 强制重新登录（登录态被判失效时用）。
+ */
+async function ensureToken(ctx, acc, remark, force) {
+  const username = String(acc.username).trim();
+  const key = username.toLowerCase();
+  const state = loadTokenState(ctx);
+
+  if (!force) {
+    const cached = getUsableToken(state, username);
+    if (cached) {
+      const days = Math.floor((cached.exp * 1000 - Date.now()) / 86400000);
+      ctx.log(`${remark} 🔑 复用状态文件中的 token（剩余 ${days} 天）`, true);
+      return { token: cached.token, exp: cached.exp, err: null };
+    }
+  }
+
+  ctx.log(`${remark} 🔑 ${force ? '登录态已失效，' : '状态文件里没有可用 token，'}正在用账号密码登录…`);
+  const r = await loginByPassword(username, acc.password, (m, v) => ctx.log(`${remark}${m}`, v));
+  if (r.err) return { token: null, exp: 0, err: r.err };
+
+  state.accounts[key] = { token: r.token, exp: r.exp, updatedAt: Date.now() };
+  const werr = saveTokenState(ctx, state);
+  const days = Math.floor((r.exp * 1000 - Date.now()) / 86400000);
+  if (werr) {
+    ctx.log(`${remark} ⚠️ 登录成功（token 剩余 ${days} 天），但状态文件写入失败：${werr}`);
+  } else {
+    ctx.log(`${remark} ✅ 登录成功，token 已更新（剩余 ${days} 天）`);
+  }
+  return { token: r.token, exp: r.exp, err: null };
 }
 
 // ==================== 单账号流程 ====================
 async function keepalive(ctx, acc, index) {
   const remark = acc.remark || `账号${index}`;
-  const cookie = String(acc.cookie || '').trim();
-  if (!cookie) {
-    ctx.log(`${remark} ❌ cookie 为空，跳过`);
-    return;
-  }
-  const xToken = getCookieValue(cookie, 'x-token');
-  if (!xToken) {
-    ctx.log(`${remark} ❌ cookie 里找不到 x-token，请重新复制完整 cookie`);
+  const username = String(acc.username || '').trim();
+  if (!username || !acc.password) {
+    ctx.log(`${remark} ❌ 缺少 username / password，跳过`);
     return;
   }
 
-  // 0. JWT 过期时间检查
-  const jwt = parseJwt(xToken);
-  if (jwt && jwt.exp) {
-    const remainDays = (jwt.exp * 1000 - Date.now()) / 86400000;
-    if (remainDays <= 0) {
-      ctx.log(`${remark} ❌ token 已过期，请重新登录并更新 cookie`);
-      return;
-    }
-    if (remainDays < 7) {
-      ctx.log(`${remark} ⚠️ token 剩余 ${remainDays.toFixed(1)} 天，即将过期，请尽快更新 cookie`);
-    } else {
-      ctx.log(`${remark} ✅ token有效 剩余${Math.floor(remainDays)}天`, true);
-    }
+  // 0. 取 token（状态文件优先，过期/缺失则自动登录）
+  const t = await ensureToken(ctx, acc, remark, false);
+  if (t.err) {
+    ctx.log(`${remark} ❌ 获取 token 失败：${t.err}`);
+    return;
   }
+  let xToken = t.token;
+  // 仅 x-token 一个字段即可通过全部接口（2026-12-15 实测），无需其它 cookie
+  let cookie = `x-token=${xToken}`;
 
   // 1. 模拟打开页面
   const home = await request('GET', '/teleagent', cookie, {
@@ -429,18 +876,34 @@ async function keepalive(ctx, acc, index) {
 
   await ctx.sleep(800);
 
-  // 2. 用户信息（校验登录态）
-  const ui = await request('GET', '/superCowork/sapi/cowork/user_info', cookie, { 'x-token': xToken });
-  try {
-    const j = JSON.parse(ui.body);
-    if (j.code === 200 && j.data) {
-      const userName = j.data.userName || j.data.accountName || '';
-      ctx.log(`${remark} 👤 用户 ${userName} (${j.data.phone || '手机号未知'}) 登录态有效 ✅`, true);
-    } else {
-      ctx.log(`${remark} ❌ user_info code=${j.code} msg=${j.msg || j.error || ui.body.slice(0, 120)}`);
+  // 2. 用户信息（校验登录态）。token 未过期但被服务端吊销时，这里会暴露出来 →
+  //    强制重新登录一次并重试（每账号每轮最多重登一次，避免死循环）
+  const checkLogin = async () => {
+    const r = await request('GET', '/superCowork/sapi/cowork/user_info', cookie, { 'x-token': xToken });
+    let j = null;
+    try { j = JSON.parse(r.body); } catch (_) {}
+    const ok = r.status === 200 && j && j.code === 200 && !!j.data;
+    return { ok, resp: r, json: j };
+  };
+  let ui = await checkLogin();
+  if (!ui.ok) {
+    ctx.log(`${remark} ⚠️ 登录态校验未通过（${ui.json ? `code=${ui.json.code}` : `HTTP ${ui.resp.status}`}），重新登录后重试`);
+    const re = await ensureToken(ctx, acc, remark, true);
+    if (re.err) {
+      ctx.log(`${remark} ❌ 重新登录失败：${re.err}`);
+      return;
     }
-  } catch (_) {
-    ctx.log(`${remark} ❌ user_info status=${ui.status} 响应异常: ${ui.body.slice(0, 120)}`);
+    xToken = re.token;
+    cookie = `x-token=${xToken}`;
+    await ctx.sleep(800);
+    ui = await checkLogin();
+  }
+  if (ui.ok) {
+    const userName = ui.json.data.userName || ui.json.data.accountName || '';
+    ctx.log(`${remark} 👤 用户 ${userName} (${ui.json.data.phone || '手机号未知'}) 登录态有效 ✅`, true);
+  } else {
+    ctx.log(`${remark} ❌ user_info ${ui.json ? `code=${ui.json.code} msg=${ui.json.msg || ui.json.error || ui.resp.body.slice(0, 120)}` : `status=${ui.resp.status} 响应异常: ${ui.resp.body.slice(0, 120)}`}`);
+    return;
   }
 
   await ctx.sleep(800);
@@ -581,7 +1044,7 @@ module.exports = {
       return false;
     }
     if (!resolveAccounts(ctx).length) {
-      ctx.log('未配置（teleai.accounts / TELEAI_CONFIG / TELEAI_COOKIE 均为空），跳过');
+      ctx.log('未配置（teleai.accounts / TELEAI_CONFIG 里没有同时填 username 和 password 的账号），跳过');
       return false;
     }
     return true;

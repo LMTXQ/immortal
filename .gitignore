@@ -10,3 +10,6 @@ builder/manifest-data.js
 
 # 凭证类文件
 **/jtydn_firm_auth.json
+# teleai 模块自动登录换到的 token（等同凭证，不入库）
+**/modules/teleai/.token_state.json
+**/modules/teleai/.token_state.json.tmp

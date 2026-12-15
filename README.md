@@ -148,15 +148,15 @@ CAG 五步 CSAP 真开机（ZTE 底座）+ 会话保持（复刻客户端每 30s
 
 ### teleai —— TeleAgent 星辰超级智能体
 
-用 cookie 重放网页对实例管理接口的调用：查实例状态，关机则拉起、运行中则心跳 + connect + refresh，再模拟一次「AI 操作云电脑」的文件操作（JWT 全自动签发，默认 `ListFiles` 只读列目录，可配 `CreateDelete` 建删零残留）。cookie 有效期约 29 天，剩余不足 7 天时日志告警。
+用账号密码自动登录换取 token，重放网页对实例管理接口的调用：查实例状态，关机则拉起、运行中则心跳 + connect + refresh，再模拟一次「AI 操作云电脑」的文件操作（JWT 全自动签发，默认 `ListFiles` 只读列目录，可配 `CreateDelete` 建删零残留）。
 
-- **凭证**：`https://agent.teleai.com.cn/teleagent` 登录后 F12 控制台执行 `document.cookie` 整串复制
-- **配置**（`"teleai"` 段，也兼容独立环境变量 `TELEAI_CONFIG` / `TELEAI_COOKIE`）：
+- **凭证**：只需账号 + 密码。token 由模块自动登录获取（滑块验证码自动识别），托管在 `modules/teleai/.token_state.json`，按账号隔离；剩余不足 7 天或接口返回登录失效时自动重新登录续期，无需手工更新 cookie。
+- **配置**（`"teleai"` 段，也兼容独立环境变量 `TELEAI_CONFIG`）：
 
 ```json
 "teleai": {
   "accounts": [
-    { "cookie": "UM_distinctid=...; x-token=...; ...", "remark": "主号" }
+    { "username": "your_account", "password": "***", "remark": "主号" }
   ]
 }
 ```
