@@ -13,3 +13,9 @@ builder/manifest-data.js
 # teleai 模块自动登录换到的 token（等同凭证，不入库）
 **/modules/teleai/.token_state.json
 **/modules/teleai/.token_state.json.tmp
+# miao 模块每日签到成功日期记录（运行时状态，含账号名，不入库）
+**/modules/miao/.miao_state.json
+**/modules/miao/.miao_state.json.tmp
+# miao 模块 QQ 机器人 token 缓存（等同凭证，不入库）
+**/modules/miao/.qqbot_token.json
+**/modules/miao/.qqbot_token.json.tmp
