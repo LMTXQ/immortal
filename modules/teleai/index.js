@@ -20,6 +20,10 @@
  *      → 网页在「每个文件操作之前」都会先发一次。请求体缺 id 会被服务端拒绝（error.code=1）。
  *   6. AI 实操：签发 JWT → 发 aiuse action（链路见下方 v3）
  *   7. GET  /superCowork/sapi/user/portal/api/notify/unread_count —— 页面周期轮询
+ *   8. 积分福利社：GET /superCowork/sapi/user/portal/companyStore/v3/checkDayTask?theme=light
+ *      → 若有 action_type=api 且 action_status!=completed 的活动，则 GET 其 jump_url（去掉 /superCowork/sapi 前缀）
+ *        领取（如 /user/portal/companyStore/checkTask?type=daily_login，成功返回 code=200 且 data=[]），
+ *        领完再查一次 checkDayTask 复核。无可领项时不发领取请求。
  * 请求头对齐前端：`X-Client-Platform: web`；start/connect/heartbeat/refresh 请求体均为 {"id":"<实例ID>"}。
  * 服务端约定（实测）：manager 接口的业务错误也返回 HTTP 200，结果在 body.error.{code,message}，
  * code=0 才是成功；error.code=4001 或 message 含"云端登录已失效"表示登录过期（另见 HTTP 401）。
@@ -65,6 +69,7 @@
  *     "aiCmd": "echo keepalive",   // 可选，命令类 action 的参数（预留）
  *     "aiPattern": "*",            // 可选，aiAction=SearchFiles 时的搜索模式（默认 *）
  *     "aiShowResult": false,       // 可选，true 时日志打印 action 响应片段（排错用）
+ *     "welfare": true,             // 可选，false 关闭「积分福利社」每日领积分（默认 true）
  *     "interval": 1000             // 可选，多账号之间的间隔毫秒（默认 1000）
  *   }
  *
@@ -849,6 +854,61 @@ async function ensureToken(ctx, acc, remark, force) {
   return { token: r.token, exp: r.exp, err: null };
 }
 
+// ==================== 积分福利社（每日领积分） ====================
+// 前端逻辑（assets/ta-web/index-*.js）：GET v3/checkDayTask 取活动列表；
+// action_type=api 且 action_status!=completed 的项，jump_url 去掉 /superCowork/sapi 前缀后 GET 领取。
+// 成功判定 code=200（data 为空数组也算成功）；无可领项时不发领取请求。领完再查一次复核。
+async function claimWelfare(ctx, remark, cookie) {
+  const ta = (ctx.raw && ctx.raw.teleai) || {};
+  if (ta.welfare === false) return;
+  const tag = `${remark} 🎁 积分福利社`;
+  const stripHtml = (s) => String(s || '').replace(/<[^>]+>/g, '').trim();
+  const fetchTasks = async () => {
+    const r = await request('GET', '/superCowork/sapi/user/portal/companyStore/v3/checkDayTask?theme=light', cookie);
+    let j = null;
+    try { j = JSON.parse(r.body); } catch (_) {}
+    if (r.status !== 200 || !j || j.code !== 200 || !j.data) {
+      return { err: j ? `code=${j.code} ${j.msg || ''}`.trim() : `HTTP ${r.status} ${r.body.slice(0, 100)}` };
+    }
+    return { acts: Array.isArray(j.data.activity_data) ? j.data.activity_data : [] };
+  };
+  try {
+    const t0 = await fetchTasks();
+    if (t0.err) {
+      ctx.log(`${tag} ❌ 查询失败：${t0.err}`);
+      return;
+    }
+    const apiActs = t0.acts.filter((a) => a && a.action_type === 'api');
+    const pending = apiActs.filter((a) => a.visible !== false && a.action_status !== 'completed' && a.jump_url);
+    if (!pending.length) {
+      const done = apiActs.filter((a) => a.action_status === 'completed').map((a) => stripHtml(a.activity_title));
+      ctx.log(`${tag} 今日无可领${done.length ? `（已领：${done.join('、')}）` : '（无 api 活动）'}`);
+      return;
+    }
+    for (const a of pending) {
+      const title = stripHtml(a.activity_title) || a.action_text || '活动';
+      const reqPath = String(a.jump_url).replace(/^\/superCowork\/sapi/, '');
+      const r = await request('GET', reqPath, cookie);
+      let j = null;
+      try { j = JSON.parse(r.body); } catch (_) {}
+      ctx.log(
+        r.status === 200 && j && j.code === 200
+          ? `${tag} ✅ ${title} 领取成功`
+          : `${tag} ❌ ${title} 领取失败：${j ? `code=${j.code} ${j.msg || ''}`.trim() : `HTTP ${r.status} ${r.body.slice(0, 100)}`}`
+      );
+      await ctx.sleep(500);
+    }
+    const t1 = await fetchTasks();
+    if (!t1.err) {
+      const left = t1.acts.filter((a) => a && a.action_type === 'api' && a.action_status !== 'completed').map((a) => stripHtml(a.activity_title));
+      const stat = t1.acts.filter((a) => a && a.action_type === 'api').map((a) => `${stripHtml(a.activity_title)}(${stripHtml(a.activity_subtitle) || a.action_text || a.action_status})`);
+      ctx.log(`${tag} 复核：${left.length ? `仍有未领 ${left.join('、')}` : '全部已领'}${stat.length ? ` ｜ ${stat.join('；')}` : ''}`, true);
+    }
+  } catch (e) {
+    ctx.log(`${tag} 异常：${e.message}`);
+  }
+}
+
 // ==================== 单账号流程 ====================
 async function keepalive(ctx, acc, index) {
   const remark = acc.remark || `账号${index}`;
@@ -1034,6 +1094,10 @@ async function keepalive(ctx, acc, index) {
   } catch (_) {
     ctx.log(`${remark} ❌ unread_count status=${un.status} 响应异常: ${un.body.slice(0, 120)}`, true);
   }
+
+  // 5. 积分福利社（每日领积分）
+  await ctx.sleep(500);
+  await claimWelfare(ctx, remark, cookie);
 }
 
 module.exports = {
