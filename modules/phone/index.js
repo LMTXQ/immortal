@@ -21,17 +21,31 @@
  * 配置（IMMORTAL_CONFIG 的 "phone" 段）：
  *   "phone": {
  *     "accounts": [
- *       {"nToken": "9179...", "remark": "手机主号", "holdSeconds": 120}   // 必填 nToken
+ *       {"nToken": "9179...", "mobile": "138xxxxxxxx", "deviceId": "数美设备指纹",
+ *        "remark": "手机主号", "holdSeconds": 120}
  *     ],
+ *     "webdav": {"url": "https://dav.jianguoyun.com/dav/", "user": "...", "pass": "...", "path": "/短信/sms.txt"},
  *     "holdSeconds": 120,      // 模拟串流在线秒数（0=只开机不挂连接），默认 120（账号级可覆盖）
  *     "phoneInterval": 360,    // 保活间隔分钟（默认 360=6小时，按账号节流；0=每次运行都保活）
  *     "interval": 1000,        // 模块内请求间隔毫秒（默认 1000）
  *     "enable": true           // false=禁用本模块
  *   }
+ * 账号至少填 nToken 或 mobile 之一；mobile 用作本地 token 状态文件的 key。
  * nToken 获取：https://cloudphoneh5.buy.139.com/ 登录后 F12 → Application →
  *   Local Storage → https://cloudphoneh5.buy.139.com → 复制 nToken 的值
  *
- * 节流状态：本模块目录 .phone_state.json（每账号上次成功时间戳，nToken 前16位作 key）
+ * token 取用优先级（本地 → 配置 → 短信登录）：
+ *   ① 本地状态 .phone_token_state.json（按手机号存）→ bookRecord 校验，有效直接用
+ *   ② 配置 nToken → 校验有效则写回本地状态
+ *   ③ 配置也失效 → 短信登录：清空坚果云 WebDAV 文件 → sendCode → 轮询读取验证码
+ *      → validateCode（deviceId 可选，填了才带）→ 新 token 写入本地状态
+ *      sendCode 返回 00010004（滑块）→ 自动过滑块（getCaptcha/checkCaptcha，同 teleai AJ-Captcha）
+ *      后带 verificateKey/verifyCode 重新发码；validateCode 返回 riskLevel=REJECT（需二次实名）时只告警放弃
+ * 短信登录接口：POST /uniphone/user/login/sendCode {mobile: RSA(手机号)}
+ *               POST /uniphone/user/login/validateCode {mobile: RSA(手机号), code: RSA(验证码), deviceId?}
+ *               （RSA = JSEncrypt 同款 PKCS1 v1.5，公钥取自 H5 前端）
+ *
+ * 节流状态：本模块目录 .phone_state.json（每账号上次成功时间戳，mobile 作 key，无 mobile 用 nToken 前16位）
  * WS 为手工实现的 MiniWS（tls + RFC6455 帧协议）：Node<21 没有内置 WebSocket，青龙旧版 Node 也能跑
  */
 
@@ -41,6 +55,7 @@ const crypto = require('crypto');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 // ==================== 常量 ====================
 const PHONE_BASE = 'https://cloudphoneh5.buy.139.com';
@@ -48,6 +63,20 @@ const PHONE_APPID = '3099801';
 const PHONE_SECRET = 'esdkabncgfsfkmlondn';
 const PHONE_CLIENT_ID = 'X3qUAu6hA1yO6CegzcMSrQJknuZ7aEs1';
 const PHONE_CLIENT_KEY = 'AqXZ3iQtf713yN70ydXRZkCkxdeGo3jo';
+// H5 前端内嵌的 RSA 公钥（JSEncrypt，PKCS1 v1.5），用于短信登录加密手机号/验证码
+const PHONE_RSA_PUBLIC_KEY =
+  'MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDWTcMq2b85z+Mmhe+gh4Y32M3EH/FZEGuEjDYEN/e0Ke+3emiQDIzF0l6+6BnSPDAykl5DIWeZ/rg7IQYvyKZPNxFd04Fw7/HnAvu7KyAlJKVObx6udtyLRnWJBFc71ZZZ7xMp+itV88ItkjbsY91ddnfgauZOnL+DYs448tWtoQIDAQAB';
+
+/** 与 H5 前端 JSEncrypt.encrypt 等价的 RSA 加密（PKCS1 v1.5，输出 base64） */
+function phoneRsaEncrypt(text) {
+  const pem =
+    '-----BEGIN PUBLIC KEY-----\n' +
+    PHONE_RSA_PUBLIC_KEY.match(/.{1,64}/g).join('\n') +
+    '\n-----END PUBLIC KEY-----';
+  return crypto
+    .publicEncrypt({ key: pem, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(String(text), 'utf8'))
+    .toString('base64');
+}
 
 function phoneRequestId() {
   const d = new Date();
@@ -61,34 +90,37 @@ function phoneRequestId() {
   return date14 + Date.now() + rand8;
 }
 
-function phonePost(reqPath, bodyObj, nToken) {
+function phonePost(reqPath, bodyObj, nToken, extraHeaders) {
   return new Promise((resolve, reject) => {
     const ts = String(Date.now());
     const requestId = phoneRequestId();
     const sign = crypto
       .createHash('md5')
-      .update(requestId + PHONE_APPID + nToken + PHONE_SECRET + ts, 'utf8')
+      .update(requestId + PHONE_APPID + (nToken || '') + PHONE_SECRET + ts, 'utf8')
       .digest('hex');
     const payload = JSON.stringify(bodyObj || {});
     const options = {
       hostname: 'cloudphoneh5.buy.139.com',
       path: reqPath,
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(payload),
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-        Origin: PHONE_BASE,
-        Referer: PHONE_BASE + '/',
-        token: nToken,
-        appId: PHONE_APPID,
-        platform: 'h5',
-        timestamp: ts,
-        requestId,
-        sign,
-        'x-kpcc-clientid': PHONE_CLIENT_ID,
-        'x-kpcc-clientkey': PHONE_CLIENT_KEY,
-      },
+      headers: Object.assign(
+        {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(payload),
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          Origin: PHONE_BASE,
+          Referer: PHONE_BASE + '/',
+          token: nToken || '',
+          appId: PHONE_APPID,
+          platform: 'h5',
+          timestamp: ts,
+          requestId,
+          sign,
+          'x-kpcc-clientid': PHONE_CLIENT_ID,
+          'x-kpcc-clientkey': PHONE_CLIENT_KEY,
+        },
+        extraHeaders || {}
+      ),
     };
     const req = https.request(options, (res) => {
       const chunks = [];
@@ -125,10 +157,363 @@ function savePhoneState(ctx, st) {
   try { fs.writeFileSync(stateFile(ctx), JSON.stringify(st)); } catch (_) {}
 }
 
-/** 云手机是否该跳过本次保活（nToken 前16位作 key，token 更新后自动重新计时） */
-function phoneThrottled(ctx, tag, st, acc, intervalMin) {
+// ==================== 本地 token 状态（按手机号持久化） ====================
+// 结构：{ "138xxxxxxxx": { nToken: "...", updatedAt: 1700000000000 } }
+function tokenStateFile(ctx) {
+  return path.join(ctx.moduleDir, '.phone_token_state.json');
+}
+function loadTokenState(ctx) {
+  try { return JSON.parse(fs.readFileSync(tokenStateFile(ctx), 'utf8')) || {}; } catch (_) { return {}; }
+}
+function saveTokenState(ctx, st) {
+  try { fs.writeFileSync(tokenStateFile(ctx), JSON.stringify(st, null, 2)); } catch (_) {}
+}
+function getLocalToken(ctx, mobile) {
+  if (!mobile) return '';
+  const rec = loadTokenState(ctx)[String(mobile)];
+  return (rec && rec.nToken) || '';
+}
+function setLocalToken(ctx, mobile, nToken) {
+  if (!mobile || !nToken) return;
+  const st = loadTokenState(ctx);
+  st[String(mobile)] = { nToken, updatedAt: Date.now() };
+  saveTokenState(ctx, st);
+}
+
+// ==================== 坚果云 WebDAV（短信验证码文件） ====================
+// 只用 Node 内置 https + Basic Auth：GET 读取、PUT 清空。文件内容就是验证码本身。
+function phoneWebdav(ctx, cfg, method, body) {
+  return new Promise((resolve, reject) => {
+    if (!cfg || !cfg.url || !cfg.user || !cfg.pass || !cfg.path) {
+      reject(new Error('webdav 配置不完整（需要 url/user/pass/path）'));
+      return;
+    }
+    let u;
+    try { u = new URL(cfg.url); } catch (e) { reject(new Error('webdav.url 无效: ' + cfg.url)); return; }
+    // 把 url 的路径前缀与 cfg.path 拼接（坚果云 url 通常为 https://dav.jianguoyun.com/dav/）
+    const prefix = u.pathname.replace(/\/+$/, '');
+    const p = String(cfg.path).startsWith('/') ? String(cfg.path) : '/' + cfg.path;
+    const payload = body === undefined || body === null ? '' : String(body);
+    const auth = 'Basic ' + Buffer.from(String(cfg.user) + ':' + String(cfg.pass), 'utf8').toString('base64');
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        port: u.port || 443,
+        path: prefix + p,
+        method,
+        headers: Object.assign(
+          {
+            Authorization: auth,
+            'User-Agent': 'immortal-phone/1.0',
+          },
+          method === 'PUT'
+            ? { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Length': Buffer.byteLength(payload) }
+            : {}
+        ),
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          if (res.statusCode >= 200 && res.statusCode < 300) resolve({ status: res.statusCode, text });
+          else reject(new Error(`WebDAV ${method} ${res.statusCode} ${text.slice(0, 120)}`));
+        });
+      }
+    );
+    req.on('error', reject);
+    req.setTimeout(30000, () => req.destroy(new Error('WebDAV 请求超时')));
+    if (method === 'PUT') req.write(payload);
+    req.end();
+  });
+}
+
+// ==================== 滑块验证码（AJ-Captcha blockPuzzle，对齐 H5 前端） ====================
+// 发码返回 00010004 时触发：POST /uniphone/user/getCaptcha → 本地识别缺口
+// → POST /uniphone/user/checkCaptcha {mobile, token, captchaType, pointJson=AES_ECB(secretKey,{x,y})}
+// → 通过后再带 verificateKey(secretKey) + verifyCode(面板 x) 重新 sendCode
+// 解码/识别算法与 teleai 模块同源（纯 Node 内置 zlib + crypto 实现）。
+function aesEcbBase64(keyUtf8, plaintext) {
+  const c = crypto.createCipheriv('aes-128-ecb', Buffer.from(keyUtf8, 'utf8'), null);
+  return Buffer.concat([c.update(Buffer.from(plaintext, 'utf8')), c.final()]).toString('base64');
+}
+
+/** 解码 PNG（8bit、非交错，支持 colorType 2/3/6），返回 { width, height, data(RGBA) } */
+function decodePNG(buf) {
+  let pos = 8;
+  let width = 0, height = 0, bitDepth = 0, colorType = 0, interlace = 0;
+  const idat = [];
+  let plte = null, trns = null;
+  while (pos + 8 <= buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString('ascii', pos + 4, pos + 8);
+    const data = buf.slice(pos + 8, pos + 8 + len);
+    if (type === 'IHDR') {
+      width = data.readUInt32BE(0); height = data.readUInt32BE(4);
+      bitDepth = data[8]; colorType = data[9]; interlace = data[12];
+    } else if (type === 'PLTE') plte = data;
+    else if (type === 'tRNS') trns = data;
+    else if (type === 'IDAT') idat.push(data);
+    else if (type === 'IEND') break;
+    pos += 12 + len;
+  }
+  if (bitDepth !== 8) throw new Error(`PNG 位深 ${bitDepth} 不支持`);
+  if (interlace !== 0) throw new Error('PNG 交错格式不支持');
+  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[colorType];
+  if (!channels) throw new Error(`PNG colorType=${colorType} 不支持`);
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const out = Buffer.alloc(height * stride);
+  let p = 0;
+  for (let y = 0; y < height; y++) {
+    const ft = raw[p++];
+    const row = raw.slice(p, p + stride); p += stride;
+    const cur = out.slice(y * stride, (y + 1) * stride);
+    const prev = y > 0 ? out.slice((y - 1) * stride, y * stride) : null;
+    for (let i = 0; i < stride; i++) {
+      const a = i >= channels ? cur[i - channels] : 0;
+      const b = prev ? prev[i] : 0;
+      const c = i >= channels && prev ? prev[i - channels] : 0;
+      let v = row[i];
+      if (ft === 1) v += a;
+      else if (ft === 2) v += b;
+      else if (ft === 3) v += (a + b) >> 1;
+      else if (ft === 4) {
+        const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+        v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      cur[i] = v & 0xff;
+    }
+  }
+  const rgba = Buffer.alloc(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    if (colorType === 6) {
+      rgba[i * 4] = out[i * 4]; rgba[i * 4 + 1] = out[i * 4 + 1];
+      rgba[i * 4 + 2] = out[i * 4 + 2]; rgba[i * 4 + 3] = out[i * 4 + 3];
+    } else if (colorType === 2) {
+      rgba[i * 4] = out[i * 3]; rgba[i * 4 + 1] = out[i * 3 + 1];
+      rgba[i * 4 + 2] = out[i * 3 + 2]; rgba[i * 4 + 3] = 255;
+    } else if (colorType === 3) {
+      const idx = out[i];
+      rgba[i * 4] = plte[idx * 3]; rgba[i * 4 + 1] = plte[idx * 3 + 1]; rgba[i * 4 + 2] = plte[idx * 3 + 2];
+      rgba[i * 4 + 3] = trns && idx < trns.length ? trns[idx] : 255;
+    } else {
+      throw new Error(`PNG colorType=${colorType} 未实现`);
+    }
+  }
+  return { width, height, data: rgba };
+}
+
+/** 定位滑块缺口：取滑块图不透明像素作模板在底图滑动，按亮度线性拟合取残差最小者。返回底图坐标系 x */
+function detectGap(bg, piece) {
+  const lum = (img, x, y) => {
+    const o = (y * img.width + x) * 4;
+    return 0.299 * img.data[o] + 0.587 * img.data[o + 1] + 0.114 * img.data[o + 2];
+  };
+  const alpha = (img, x, y) => img.data[(y * img.width + x) * 4 + 3];
+  const solid = [];
+  for (let y = 0; y < piece.height; y++) {
+    for (let x = 0; x < piece.width; x++) {
+      if (alpha(piece, x, y) > 200) solid.push([x, y]);
+    }
+  }
+  if (!solid.length) throw new Error('滑块图无不透明区域');
+  const pLum = solid.map(([x, y]) => lum(piece, x, y));
+  let bestOx = 0, bestRes = Infinity;
+  for (let ox = 0; ox <= bg.width - piece.width; ox++) {
+    let num = 0, den = 0;
+    for (let i = 0; i < solid.length; i++) {
+      const [px, py] = solid[i];
+      const b = lum(bg, ox + px, py);
+      num += b * pLum[i];
+      den += pLum[i] * pLum[i];
+    }
+    if (!den || solid.length < 100) continue;
+    const k = num / den;
+    let res = 0;
+    for (let i = 0; i < solid.length; i++) {
+      const [px, py] = solid[i];
+      const d = lum(bg, ox + px, py) - k * pLum[i];
+      res += d * d;
+    }
+    res /= solid.length;
+    if (res < bestRes) { bestRes = res; bestOx = ox; }
+  }
+  return bestOx;
+}
+
+/**
+ * 自动通过滑块验证码，返回 { verificateKey, verifyCode }（失败抛错）。
+ * 面板宽 300 与底图宽 310 的换算对齐 H5：checkCaptcha 的 x = 面板x*310/300，sendCode 的 verifyCode = 面板x。
+ */
+async function solvePhoneSlider(ctx, mobile, tag) {
+  let lastErr = '未知原因';
+  for (let attempt = 1; attempt <= 8; attempt++) {
+    const g = await phonePost('/uniphone/user/getCaptcha', { mobile: phoneRsaEncrypt(mobile) }, '');
+    const gStatus = g && g.header ? String(g.header.status) : '-1';
+    if (gStatus !== '0000' || !g.data || !g.data.originalImageBase64 || !g.data.jigsawImageBase64) {
+      lastErr = `getCaptcha status=${gStatus} errMsg=${(g.header && g.header.errMsg) || ''}`;
+      await ctx.sleep(1000);
+      continue;
+    }
+    const { originalImageBase64, jigsawImageBase64, token, secretKey } = g.data;
+    let gapX;
+    try {
+      gapX = detectGap(
+        decodePNG(Buffer.from(originalImageBase64, 'base64')),
+        decodePNG(Buffer.from(jigsawImageBase64, 'base64'))
+      );
+    } catch (e) {
+      lastErr = `缺口识别失败: ${e.message}`;
+      await ctx.sleep(800);
+      continue;
+    }
+    const point = { x: gapX, y: 5 };
+    const pointJson = secretKey ? aesEcbBase64(secretKey, JSON.stringify(point)) : JSON.stringify(point);
+    const ck = await phonePost(
+      '/uniphone/user/checkCaptcha',
+      { mobile: phoneRsaEncrypt(mobile), token, captchaType: 'blockPuzzle', pointJson },
+      ''
+    );
+    const cStatus = ck && ck.header ? String(ck.header.status) : '-1';
+    if (cStatus === '0000') {
+      ctx.log(`${tag} 滑块第 ${attempt} 次通过（缺口 x=${gapX}）`);
+      const verifyCode = Math.round((gapX * 300) / 310);
+      return { verificateKey: secretKey, verifyCode };
+    }
+    lastErr = `checkCaptcha status=${cStatus} errMsg=${(ck.header && ck.header.errMsg) || ''}（识别 x=${gapX}）`;
+    await ctx.sleep(700);
+  }
+  throw new Error(`滑块验证码未通过：${lastErr}`);
+}
+
+// ==================== 短信登录（token 失效兜底） ====================
+// 流程：清空 WebDAV 文件 → sendCode → 轮询文件直到出现非空内容 → validateCode → 新 token
+async function smsLogin(ctx, acc, webdav, tag) {
+  const mobile = String(acc.mobile || '').trim();
+  const deviceId = String(acc.deviceId || '').trim();
+  if (!mobile) {
+    ctx.log(`${tag} ❌ 短信登录需要 mobile，已跳过`);
+    return '';
+  }
+  // deviceId 可选：填了才带（body/header 均带上），不填则完全省略
+  const devHdr = deviceId ? { deviceId } : {};
+  // ① 发码前先清空坚果云文件，避免读到旧验证码
+  try {
+    await phoneWebdav(ctx, webdav, 'PUT', '');
+  } catch (e) {
+    ctx.log(`${tag} ❌ 清空短信文件失败: ${e.message}`);
+    return '';
+  }
+  // ② 发送验证码（返回 00010004 触发滑块 → 自动过滑块后带 verificateKey/verifyCode 重新发码）
+  let sendRes = await phonePost(
+    '/uniphone/user/login/sendCode',
+    { mobile: phoneRsaEncrypt(mobile) },
+    '',
+    devHdr
+  );
+  let sStatus = sendRes && sendRes.header ? String(sendRes.header.status) : '-1';
+  if (sStatus === '00010004') {
+    ctx.log(`${tag} 发送验证码触发滑块验证（00010004），尝试自动通过...`);
+    let slider;
+    try {
+      slider = await solvePhoneSlider(ctx, mobile, tag);
+    } catch (e) {
+      ctx.log(`${tag} ⚠️ 滑块验证未通过（${e.message}），放弃本次自动登录`);
+      return '';
+    }
+    sendRes = await phonePost(
+      '/uniphone/user/login/sendCode',
+      { mobile: phoneRsaEncrypt(mobile), verificateKey: slider.verificateKey, verifyCode: slider.verifyCode },
+      '',
+      devHdr
+    );
+    sStatus = sendRes && sendRes.header ? String(sendRes.header.status) : '-1';
+  }
+  if (!(sStatus === '200' && sendRes.data && Number(sendRes.data.ret) === 1)) {
+    ctx.log(`${tag} ❌ 发送验证码失败: status=${sStatus} errMsg=${(sendRes.header && sendRes.header.errMsg) || ''}`);
+    return '';
+  }
+  ctx.log(`${tag} 短信验证码已发送，等待坚果云文件写入...`);
+  // ③ 轮询 WebDAV 文件直到出现非空内容（文件里只剩验证码本身，最多 120s）
+  const deadline = Date.now() + 120000;
+  let code = '';
+  while (Date.now() < deadline) {
+    await ctx.sleep(3000);
+    try {
+      const r = await phoneWebdav(ctx, webdav, 'GET');
+      const txt = String(r.text || '').trim();
+      if (txt) { code = txt; break; }
+    } catch (e) {
+      // 文件可能刚被清空/暂不存在，继续轮询
+    }
+  }
+  if (!code) {
+    ctx.log(`${tag} ❌ 等待短信验证码超时（120s）`);
+    return '';
+  }
+  // ④ 校验验证码换新 token（deviceId 可选，填了才带）
+  const vBody = { mobile: phoneRsaEncrypt(mobile), code: phoneRsaEncrypt(code) };
+  if (deviceId) vBody.deviceId = deviceId;
+  const vRes = await phonePost(
+    '/uniphone/user/login/validateCode',
+    vBody,
+    '',
+    Object.assign({ 'X-EncryptMode': '1' }, devHdr)
+  );
+  const vStatus = vRes && vRes.header ? String(vRes.header.status) : '-1';
+  const vData = (vRes && vRes.data) || {};
+  if (vData.riskLevel === 'REJECT') {
+    ctx.log(`${tag} ⚠️ 短信登录触发风控（riskLevel=REJECT，需二次实名认证），放弃本次自动登录`);
+    return '';
+  }
+  if (vStatus === '200' && vData.token) {
+    ctx.log(`${tag} ✅ 短信登录成功，已获取新 nToken`);
+    return vData.token;
+  }
+  const errMsg = vStatus === '500019' ? '验证码错误或已失效' : (vRes.header && vRes.header.errMsg) || '';
+  ctx.log(`${tag} ❌ 短信登录失败: status=${vStatus} errMsg=${errMsg}`);
+  return '';
+}
+
+/** 按优先级取有效 token：本地 → 配置 → 短信登录；并做一次 bookRecord 校验 */
+async function resolveToken(ctx, acc, webdav, tag) {
+  const mobile = String(acc.mobile || '').trim();
+  const tryToken = async (tk) => {
+    if (!tk) return false;
+    const r = await phonePost('/uniphone/device/bookRecord', { pageNum: 1, pageSize: 20 }, tk);
+    return r && r.header && String(r.header.status) === '200';
+  };
+  // ① 本地
+  const local = getLocalToken(ctx, mobile);
+  if (local && (await tryToken(local))) {
+    ctx.log(`${tag} 使用本地 token ✅`);
+    return local;
+  }
+  // ② 配置
+  if (acc.nToken && (await tryToken(acc.nToken))) {
+    ctx.log(`${tag} 本地 token 不可用，使用配置 nToken ✅`);
+    setLocalToken(ctx, mobile, acc.nToken);
+    return acc.nToken;
+  }
+  // ③ 短信登录（deviceId 可选）
+  if (mobile && webdav) {
+    ctx.log(`${tag} 本地与配置 token 均失效，尝试短信登录...`);
+    const fresh = await smsLogin(ctx, acc, webdav, tag);
+    if (fresh) {
+      setLocalToken(ctx, mobile, fresh);
+      return fresh;
+    }
+  } else {
+    ctx.log(`${tag} ❌ token 失效且未配置 mobile/webdav，无法短信登录`);
+  }
+  return '';
+}
+
+/** 云手机是否该跳过本次保活（mobile 作 key，无 mobile 时退回 nToken 前16位） */
+function phoneThrottled(ctx, tag, st, acc, intervalMin, token) {
   if (!intervalMin || intervalMin <= 0) return false;
-  const key = String(acc.nToken || '').slice(0, 16);
+  const key = acc.mobile ? String(acc.mobile) : String(token || acc.nToken || '').slice(0, 16);
   const last = st[key] || 0;
   const elapsedMin = (Date.now() - last) / 60000;
   if (elapsedMin < intervalMin) {
@@ -146,7 +531,7 @@ function accountTag(acc, idx) {
   return acc && acc.remark ? `手机${idx + 1}(${acc.remark})` : `手机${idx + 1}`;
 }
 
-async function runPhoneAccount(ctx, sec, interval, acc, idx) {
+async function runPhoneAccount(ctx, sec, interval, acc, idx, token) {
   const tag = accountTag(acc, idx);
   // 模拟串流在线时长：账号级 > phone 段级 > 默认 120s；0=只开机不挂连接
   const holdSec = acc.holdSeconds !== undefined
@@ -156,7 +541,7 @@ async function runPhoneAccount(ctx, sec, interval, acc, idx) {
   let anyOk = false; // 本次是否有任一台成功（用于节流打点）
 
   // 1. 设备列表（bookRecord 顺带校验 nToken）
-  const br = await phonePost('/uniphone/device/bookRecord', { pageNum: 1, pageSize: 20 }, acc.nToken);
+  const br = await phonePost('/uniphone/device/bookRecord', { pageNum: 1, pageSize: 20 }, token);
   const hStatus = br && br.header ? String(br.header.status) : '-1';
   if (hStatus !== '200') {
     ctx.log(`${tag} ❌ token失效或请求失败: status=${hStatus} errMsg=${(br.header && br.header.errMsg) || ''}`);
@@ -178,7 +563,7 @@ async function runPhoneAccount(ctx, sec, interval, acc, idx) {
     const auth = await phonePost(
       '/uniphone/user/instance/auth',
       { phoneId: pid, streamType: 2, channelCode: '' },
-      acc.nToken
+      token
     );
     const aSt = auth && auth.header ? String(auth.header.status) : '-1';
     if (aSt !== '200') {
@@ -195,7 +580,7 @@ async function runPhoneAccount(ctx, sec, interval, acc, idx) {
     const prepV2 = await phonePost(
       '/uniphone/device/instancePrepareV2',
       { instanceId: pid, platformType: '1' },
-      acc.nToken
+      token
     );
     const pv2St = prepV2 && prepV2.header ? String(prepV2.header.status) : '-1';
     ctx.log(
@@ -205,7 +590,7 @@ async function runPhoneAccount(ctx, sec, interval, acc, idx) {
     const prep = await phonePost(
       '/uniphone/instance/instancePrepare',
       { instanceIds: [pid], platformType: 1 },
-      acc.nToken
+      token
     );
     const pSt = prep && prep.header ? String(prep.header.status) : '-1';
     // prepare 的 data.devicePrepareInfos[0].status=0 表示"准备中"（异步开机），非最终态
@@ -224,7 +609,7 @@ async function runPhoneAccount(ctx, sec, interval, acc, idx) {
     if (pSt === '200') {
       for (let w = 0; w < 4; w++) {
         await ctx.sleep(Math.min(2500, interval * 25 || 2500));
-        const chk = await phonePost('/uniphone/user/instance/auth', { phoneId: pid, streamType: 2, channelCode: '' }, acc.nToken);
+        const chk = await phonePost('/uniphone/user/instance/auth', { phoneId: pid, streamType: 2, channelCode: '' }, token);
         const cSt = chk && chk.header ? String(chk.header.status) : '-1';
         const cd = (chk && chk.data) || {};
         if (cSt === '200' && (cd.deviceToken || (cd.resource && cd.resource.deviceId))) {
@@ -576,8 +961,8 @@ module.exports = {
       ctx.log('配置中已禁用（phone.enable=false），跳过');
       return false;
     }
-    if (!Array.isArray(sec.accounts) || !sec.accounts.filter((a) => a && a.nToken).length) {
-      ctx.log('phone.accounts 为空，跳过');
+    if (!Array.isArray(sec.accounts) || !sec.accounts.filter((a) => a && (a.nToken || a.mobile)).length) {
+      ctx.log('phone.accounts 为空（或账号缺少 nToken/mobile），跳过');
       return false;
     }
     return true;
@@ -588,16 +973,21 @@ module.exports = {
     const interval = Number(sec.interval) || 1000;
     // phoneInterval：保活间隔分钟数，默认 360=6小时（云手机回收周期长，无需每次运行都保活）；0=每次都保活
     const phoneInterval = sec.phoneInterval !== undefined ? Number(sec.phoneInterval) || 0 : 360;
-    const accounts = sec.accounts.filter((a) => a && a.nToken);
+    const accounts = sec.accounts.filter((a) => a && (a.nToken || a.mobile));
+    const webdav = sec.webdav && typeof sec.webdav === 'object' ? sec.webdav : null;
     ctx.log(`${accounts.length} 个账号, 保活间隔=${phoneInterval > 0 ? phoneInterval + 'min' : '每次'}`);
     const st = loadPhoneState(ctx);
     for (let i = 0; i < accounts.length; i++) {
       const tag = accountTag(accounts[i], i);
       try {
         if (!phoneThrottled(ctx, tag, st, accounts[i], phoneInterval)) {
-          const ok = await runPhoneAccount(ctx, sec, interval, accounts[i], i);
+          // 取有效 token：本地 → 配置 → 短信登录
+          const token = await resolveToken(ctx, accounts[i], webdav, tag);
+          if (!token) continue;
+          const ok = await runPhoneAccount(ctx, sec, interval, accounts[i], i, token);
           if (ok) {
-            st[String(accounts[i].nToken || '').slice(0, 16)] = Date.now();
+            const key = accounts[i].mobile ? String(accounts[i].mobile) : String(token).slice(0, 16);
+            st[key] = Date.now();
             savePhoneState(ctx, st);
           }
         }

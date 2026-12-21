@@ -19,3 +19,10 @@ builder/manifest-data.js
 # miao 模块 QQ 机器人 token 缓存（等同凭证，不入库）
 **/modules/miao/.qqbot_token.json
 **/modules/miao/.qqbot_token.json.tmp
+# 本地调试用浏览器用户数据目录（含 cookie/历史，绝不入库）
+.edge_profile/
+.edge_tmp/
+
+# phone 模块本地 nToken 状态（等同凭证，不入库）
+**/modules/phone/.phone_token_state.json
+**/modules/phone/.phone_state.json

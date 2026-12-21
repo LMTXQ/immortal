@@ -134,18 +134,22 @@ CAG 五步 CSAP 真开机（ZTE 底座）+ 会话保持（复刻客户端每 30s
 
 复刻 H5 网页版完整动作序列：设备列表 → 串流授权 → 开机 → Socket.IO 信令链（发 init、收 offer、回 answer、按 `holdSeconds` 主动挂断），模拟一次真实串流在线。WS 为手工实现的 RFC6455 帧协议，旧版 Node 也能跑。按账号节流：`phoneInterval` 默认 360 分钟（6 小时）保活一次。
 
-- **凭证**：H5 页面登录后 F12 → Application → Local Storage → 复制 `nToken` 的值
+- **凭证**：`nToken` 可选。H5 页面登录后 F12 → Application → Local Storage → 复制 `nToken` 的值；也可以只填手机号 `mobile`，token 失效时自动走短信登录换取新 token（见下）
+- **token 自动续期**：取用优先级 本地状态 `modules/phone/.phone_token_state.json`（按手机号存）→ 配置 `nToken` → 短信登录。短信登录流程：清空坚果云 WebDAV 短信文件 → `sendCode` → 轮询读取文件里的验证码 → `validateCode` 换取新 token 写回本地状态；发码触发滑块（`00010004`）时自动识别通过后重发。短信登录需要账号填 `mobile` 并配置 `webdav`，`deviceId`（数美指纹）可选
 - **配置**（`"phone"` 段）：
 
 ```json
 "phone": {
   "accounts": [
-    { "nToken": "抓包到的 nToken", "remark": "手机主号", "holdSeconds": 120 }
+    { "nToken": "抓包到的 nToken", "mobile": "138xxxxxxxx", "deviceId": "数美指纹（可选）", "remark": "手机主号", "holdSeconds": 120 }
   ],
+  "webdav": { "url": "https://dav.jianguoyun.com/dav/", "user": "坚果云邮箱", "pass": "坚果云应用密码", "path": "/短信/sms.txt" },
   "holdSeconds": 120,
   "phoneInterval": 360
 }
 ```
+
+WebDAV 文件用于接收手机短信转发过来的验证码（文件内容只存验证码本身），发码前模块会先清空该文件。
 
 ### teleai —— TeleAgent 星辰超级智能体
 
